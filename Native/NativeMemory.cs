@@ -58,8 +58,18 @@ public static class NativeMemory
     /// 清理备用内存列表（Standby List）。需要 SeIncreaseQuotaPrivilege（管理员）。
     /// 失败时返回 false，由调用方降级提示。
     /// </summary>
-    public static bool PurgeStandbyList()
+    public static bool PurgeStandbyList() => PurgeStandbyList(out _);
+
+    /// <summary>
+    /// 清理备用内存列表；失败时通过 status 返回 NTSTATUS（或特权错误码），供上层如实说明原因。
+    /// 以管理员身份运行时也可能失败（系统拒绝授予 SeIncreaseQuotaPrivilege），
+    /// 这时再说"需要管理员权限"就是误导。
+    /// </summary>
+    public static bool PurgeStandbyList(out int status)
     {
+        const int StatusPrivilegeNotHeld = unchecked((int)0xC0000061);
+        status = StatusPrivilegeNotHeld;
+
         if (!NativeSystem.EnablePrivilege("SeIncreaseQuotaPrivilege")) return false;
 
         var size = sizeof(int);
@@ -67,11 +77,12 @@ public static class NativeMemory
         try
         {
             Marshal.WriteInt32(buffer, NativeMethods.MemoryPurgeStandbyList);
-            var status = NativeMethods.NtSetSystemInformation(NativeMethods.SystemMemoryListInformation, buffer, size);
+            status = NativeMethods.NtSetSystemInformation(NativeMethods.SystemMemoryListInformation, buffer, size);
             return status >= 0; // NTSTATUS >= 0 表示成功
         }
         catch (Exception)
         {
+            status = unchecked((int)0xC0000001); // STATUS_UNSUCCESSFUL
             return false;
         }
         finally
@@ -150,15 +161,20 @@ public static class NativeMemory
         var (trimmed, skipped) = TrimWorkingSets(minWorkingSetBytes, skip, progress, ct);
 
         var purged = false;
+        var purgeStatus = 0;
         if (purgeStandbyList)
         {
             progress?.Report(new ProgressReport("native", "release-memory", 92, "正在清理备用内存列表"));
-            purged = PurgeStandbyList();
+            purged = PurgeStandbyList(out purgeStatus);
         }
 
         var after = GetStatus();
         var note = purgeStandbyList
-            ? (purged ? "已清理备用内存列表" : "备用内存列表未清理（需要管理员权限）")
+            ? (purged
+                ? "已清理备用内存列表"
+                : NativePower.IsAdministrator()
+                    ? $"备用内存列表未清理（系统拒绝了请求，状态码 0x{purgeStatus:X8}）"
+                    : "备用内存列表未清理（需要管理员权限）")
             : "未启用备用内存列表清理";
 
         progress?.Report(new ProgressReport("native", "release-memory", 100, "内存整理完成")

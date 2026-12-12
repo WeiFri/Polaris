@@ -202,8 +202,19 @@ public sealed class OptimizationModule : ModuleBase
         if (ids.Length == 0) ids = Context.Config.Cleaner.EnabledItemIds.ToArray();
 
         var result = await _cleaner!.CleanAsync(Context.Config, ids, progress, ct).ConfigureAwait(false);
-        return CommandResult.Ok(
-            $"清理 {result.DeletedFiles} 个文件，释放 {result.FreedMb:F1}MB，失败 {result.FailedFiles} 个", result);
+        var message = $"清理 {result.DeletedFiles} 个文件，释放 {result.FreedMb:F1}MB，失败 {result.FailedFiles} 个";
+
+        // 一个文件都没删掉、却全是失败：系统目录需要管理员权限，或者是文件正被别的程序占用。
+        // 这时不能报"成功"，否则界面和远程控制端都会误以为已经清干净了。
+        if (result.DeletedFiles == 0 && result.FailedFiles > 0)
+        {
+            var hint = NativePower.IsAdministrator()
+                ? "（文件可能正被其他程序占用）"
+                : "（可能是权限不足，系统目录需要以管理员身份运行）";
+            return CommandResult.Fail(message + hint, result);
+        }
+
+        return CommandResult.Ok(message, result);
     }
 
     // ---------------- 开关型命令 ----------------
@@ -228,16 +239,21 @@ public sealed class OptimizationModule : ModuleBase
         var names = GetStringArray(args, "services");
         if (names.Length == 0) names = Context.Config.Optimization.ServicesToStop.ToArray();
 
+        if (names.Length == 0)
+            return CommandResult.Fail("没有可处理的后台服务（未指定 services，且配置里的 ServicesToStop 为空）");
+
         var result = PerformanceTweakService.ApplyServices(stop: enable, names);
 
         var edited = Context.ConfigManager.CloneCurrent();
         edited.Optimization.ServicesOptimizationEnabled = enable;
         Context.ConfigManager.Replace(edited, "后台服务优化设置已更新");
 
-        var ok = result.Failed == 0;
-        return ok
-            ? CommandResult.Ok($"成功 {result.Succeeded} 项，跳过 {result.Skipped} 项", result)
-            : CommandResult.Fail($"成功 {result.Succeeded} 项，失败 {result.Failed} 项（需要管理员权限）", result);
+        if (result.Failed == 0)
+            return CommandResult.Ok($"成功 {result.Succeeded} 项，跳过 {result.Skipped} 项", result);
+
+        // 失败原因取第一条明细（权限不足 / 不支持停止 / 操作异常），不再一律写成"需要管理员权限"
+        var reason = result.Details.FirstOrDefault() ?? "未知原因";
+        return CommandResult.Fail($"成功 {result.Succeeded} 项，失败 {result.Failed} 项：{reason}", result);
     }
 
     private CommandResult SetAutoMode(JsonElement? args)

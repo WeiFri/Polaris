@@ -22,7 +22,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <Product>Polaris</Product>
     <Company>微周WeiChow · MiniMax</Company>
 

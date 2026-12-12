@@ -99,7 +99,7 @@ public static class NativeQos
         var (exitCode, output, error) = Execute(script);
 
         if (exitCode != 0)
-            return new QosResult(false, string.IsNullOrWhiteSpace(error) ? "删除策略失败" : error.Trim());
+            return new QosResult(false, SummarizeError(error));
 
         existed = output.Contains("EXISTED", StringComparison.Ordinal);
         return new QosResult(true, existed ? $"已删除策略 {policyName}" : $"策略 {policyName} 不存在");
@@ -178,7 +178,24 @@ public static class NativeQos
 
         return exitCode == 0
             ? new QosResult(true, successMessage)
-            : new QosResult(false, string.IsNullOrWhiteSpace(error) ? "QoS 策略操作失败" : error.Trim());
+            : new QosResult(false, SummarizeError(error));
+    }
+
+    /// <summary>
+    /// PowerShell 的错误输出是一大段多行文本（位置、类别、堆栈），直接塞进界面和回执里没法看。
+    /// 这里只取第一行有内容的话，足够说明"被拒绝/参数不对"。
+    /// </summary>
+    private static string SummarizeError(string error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) return "QoS 策略操作失败";
+
+        foreach (var line in error.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length > 0) return trimmed.Length > 200 ? trimmed[..200] + "…" : trimmed;
+        }
+
+        return "QoS 策略操作失败";
     }
 
     private static (int ExitCode, string Output, string Error) Execute(string script)

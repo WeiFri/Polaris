@@ -259,7 +259,12 @@ public sealed class LimiterModule : ModuleBase
         Context.ConfigManager.Replace(edited, "新增资源限制规则");
 
         _service!.ApplyAll(Context.Config, CancellationToken.None);
-        return CommandResult.Ok($"已添加规则：{rule.Name}", rule);
+
+        // 规则已保存，但带宽限制可能没真正生效（QoS 没开 / 没有管理员权限 / 系统拒绝写入策略）
+        var qosNote = DescribeQosOutcome(Context.Config, rule);
+        return CommandResult.Ok(
+            qosNote == null ? $"已添加规则：{rule.Name}" : $"已添加规则：{rule.Name}（{qosNote}）",
+            rule);
     }
 
     private CommandResult RemoveRule(JsonElement? args)
@@ -310,8 +315,33 @@ public sealed class LimiterModule : ModuleBase
 
         _service!.ApplyAll(Context.Config, CancellationToken.None);
 
-        return CommandResult.Ok(enabled
+        if (!enabled) return CommandResult.Ok("已关闭 QoS 带宽限速，并移除本程序创建的策略");
+
+        // 开关已打开，但策略不一定写得进去：如实告诉调用方有多少条规则没生效
+        var failed = _service.GetStatuses(Context.Config)
+            .Where(s => !string.IsNullOrWhiteSpace(s.Error))
+            .ToList();
+
+        return CommandResult.Ok(failed.Count == 0
             ? "已开启 QoS 带宽限速（策略写入系统策略存储）"
-            : "已关闭 QoS 带宽限速，并移除本程序创建的策略");
+            : $"已开启 QoS 带宽限速，但 {failed.Count} 条规则未能写入系统策略：{failed[0].Error}");
+    }
+
+    /// <summary>
+    /// 带宽限制没真正生效时返回说明文字；没设带宽限制或已生效时返回 null。
+    /// 规则保存成功不等于限速在跑：QoS 没开、没有管理员权限、系统拒绝写入策略都会让策略建不出来。
+    /// 这时不能只报"已添加/已开启"，否则界面和远程控制端都以为限速已经在跑。
+    /// </summary>
+    private string? DescribeQosOutcome(AppConfig config, LimitRuleDefinition rule)
+    {
+        if (rule.BandwidthKbps is not > 0) return null;
+        if (!config.Limiter.QosEnabled) return "带宽限制未生效：QoS 带宽限速尚未开启";
+        if (!NativePower.IsAdministrator()) return "带宽限制未生效：需要管理员权限";
+
+        var status = _service!.GetStatuses(config)
+            .FirstOrDefault(s => string.Equals(s.RuleId, rule.Id, StringComparison.OrdinalIgnoreCase));
+
+        if (status == null) return "带宽限制未生效：规则状态未知";
+        return string.IsNullOrWhiteSpace(status.Error) ? null : $"带宽限制未生效：{status.Error}";
     }
 }

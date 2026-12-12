@@ -60,13 +60,19 @@ public static class PerformanceTweakService
         var skipped = 0;
         var failed = 0;
 
+        var names = serviceNames
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         if (!NativePower.IsAdministrator())
         {
-            return new ServiceOptimizeResult(0, 0, 0,
+            // 没有管理员权限时一项都做不了：全部计入"失败"，而不是返回 0/0/0 让上层误判成"成功"。
+            return new ServiceOptimizeResult(0, 0, names.Count,
                 new[] { "需要管理员权限才能启停服务，请以管理员身份重新运行本程序" });
         }
 
-        foreach (var name in serviceNames.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var name in names)
         {
             if (ProtectedServices.Contains(name))
             {
