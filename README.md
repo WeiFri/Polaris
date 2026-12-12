@@ -18,9 +18,11 @@ SmartPCManager/
 ├── MainWindow.xaml / .cs           主窗口（侧边导航 + 内容区 + 主题）
 │
 ├── Core/                           业务模块层：模块契约与调度
-│   ├── ModuleContracts.cs          IModule / ModuleBase / CommandResult / ProgressReport
+│   ├── ModuleContracts.cs          IModule / ModuleBase / CommandResult / InlineProgress
 │   ├── EventBus.cs                 轻量事件总线
-│   └── ModuleManager.cs            模块发现（内置 + 插件）、生命周期、命令分发
+│   ├── ModuleManager.cs            模块发现（内置 + 插件）、生命周期、命令分发
+│   ├── RemotePolicy.cs             远程指令授权（默认拒绝 + 参数校验 + 配置补丁白名单）
+│   └── AppPaths.cs                 便携数据锚点（EXE 真实所在目录）
 │
 ├── Config/                         配置管理
 │   ├── AppConfig.cs                全部配置项（POCO）
@@ -35,7 +37,8 @@ SmartPCManager/
 │   ├── NativeVisualEffects.cs      视觉效果精简、回收站
 │   ├── NativeJobObject.cs          作业对象：CPU 速率硬上限（JOBOBJECT_CPU_RATE_CONTROL）
 │   ├── NativeProcessLimits.cs      进程优先级类、CPU 亲和性读写
-│   └── NativeQos.cs                Windows QoS 限速策略（New/Remove/Get-NetQosPolicy）
+│   ├── NativeQos.cs                Windows QoS 限速策略（New/Remove/Get-NetQosPolicy）
+│   └── NativeSecret.cs             DPAPI 密钥加解密与界面脱敏
 │
 ├── Services/                       业务模块层：共享服务
 │   ├── AppServices.cs              宿主服务定位器
@@ -70,7 +73,12 @@ SmartPCManager/
 │   ├── LogLevelToBrushConverter.cs
 │   └── SeverityToBrushConverter.cs
 ├── Assets/                         应用图标（Polaris.ico 窗口/任务栏，Polaris.png 关于页）
-├── tools/                          开发辅助脚本（make-icon.ps1 换图标、uia-helper.ps1 界面自动化）
+├── tools/                          开发辅助脚本
+│   ├── make-icon.ps1               由 PNG 生成多尺寸 ICO
+│   ├── uia-helper.ps1              界面自动化辅助
+│   ├── cloud-test-server.js        零依赖云端测试服务端（WebSocket + 轮询 + /admin/*）
+│   └── llm-test-server.js          本地 OpenAI 兼容模拟服务（联调 AI 用，不需要真实 API Key）
+├── tests/Polaris.CoreTests/        核心逻辑单元测试（xunit，312 个用例）
 ├── plugins/                        外部插件目录（运行时自动扫描 *.dll）
 └── docs/
     ├── 部署与发布说明.md
@@ -110,6 +118,37 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 - 首次运行会在 EXE 同级目录生成 `config.json`、`logs/`、`device.id`
 - 需要管理员权限的能力（清理 Windows 更新缓存、停止服务、清理备用内存列表）会自动降级并在界面提示，
   可在「系统控制」页点击「以管理员身份重启本程序」
+
+## 测试
+
+核心逻辑（不依赖 WinUI 的部分）有 xunit 单元测试，位于 `tests/Polaris.CoreTests/`：
+
+```powershell
+$env:DOTNET_ROOT = "C:\Users\Liu\.dotnet"
+
+# 1. 宿主（测试引用的是它的编译产物 bin\Release\...\win-x64\Polaris.dll）
+& "$env:DOTNET_ROOT\dotnet.exe" build SmartPCManager.csproj -c Release
+# 2. 示例插件（模块管理器测试会真的加载它）
+& "$env:DOTNET_ROOT\dotnet.exe" build docs\samples\StartupPlugin\StartupPlugin.csproj -c Release
+# 3. 跑测试
+& "$env:DOTNET_ROOT\dotnet.exe" test tests\Polaris.CoreTests\Polaris.CoreTests.csproj -c Release
+```
+
+| 测试文件 | 覆盖内容 |
+| --- | --- |
+| `RemotePolicyTests` | 远程授权：默认拒绝、四个授权开关、服务/清理项参数校验、配置补丁白名单 |
+| `LlmClientTests` | 传输策略（明文 http 只许连本机）、请求格式、响应解析、超时/取消/各类异常返回 |
+| `SecretProtectorTests` | DPAPI 往返、密文被篡改、界面脱敏 |
+| `RepairActionsTests` | 修复动作表形状、按本机配置过滤、自动执行策略 |
+| `AiDiagnosticServiceTests` | 模型输出校验（丢弃表外动作、条数/长度上限）、请求失败保留本地结论、提示词内容 |
+| `ConfigManagerTests` | 默认值、原子写入、损坏恢复、取值校验、补丁合并、API Key 永不落明文 |
+| `ModuleManagerTests` | 插件只读扫描、发现与实例化、注册去重、初始化、命令分发 |
+| `CloudClientTests` | 明文远程地址被拒绝且不重试、显式放行留痕、启停并发、停止不挂起 |
+| `AppPathsTests` | 便携数据锚点指向真实 EXE 目录 |
+
+测试不联网、不需要真实 API Key、不需要管理员权限（LLM 与 HTTP 相关用例使用本地 `StubLlmServer`）。
+界面与端到端联调脚本（插件、AI、WebSocket、发布冒烟）在开发时用 PowerShell + UIAutomation 驱动真实应用完成，
+测试服务端见 `tools/`。
 
 ## 自身资源占用优化（v1.1）
 

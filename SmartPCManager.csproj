@@ -48,7 +48,7 @@
 
     <!-- docs（文档与示例插件）、tools（开发辅助脚本）、publish（发布产物）都不参与编译，
          也不能被默认 None 通配符收进去：单文件发布会把所有 None/Content 条目打进 EXE -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);docs/**;tools/**;publish/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);docs/**;tools/**;publish/**;tests/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -90,6 +90,8 @@
        （默认通配符已在 DefaultItemExcludes 里排除了 docs，这里只是双保险。） -->
   <ItemGroup>
     <Compile Remove="docs\**\*.cs" />
+    <!-- tests 下是独立的 xunit 测试工程（引用宿主程序集文件），同样不能编进主程序。 -->
+    <Compile Remove="tests\**\*.cs" />
   </ItemGroup>
 
 </Project>
