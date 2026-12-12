@@ -279,7 +279,16 @@ public sealed class CloudSettings
     public string Mode { get; set; } = "websocket";
     /// <summary>自定义服务端地址，如 https://cloud.example.com 或 ws://host:port</summary>
     public string ServerUrl { get; set; } = "http://127.0.0.1:8080";
-    public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 旧版本遗留的明文 API Key。只在读取旧配置或导入旧文件时用于迁移：
+    /// 迁移成 DPAPI 密文（<see cref="ApiKeyProtected"/>）后会被置空，并且不再写回文件。
+    /// </summary>
+    public string? ApiKey { get; set; }
+
+    /// <summary>DPAPI 加密后的 API Key（带 dpapi: 前缀的 Base64），不是明文。</summary>
+    public string ApiKeyProtected { get; set; } = string.Empty;
+
     /// <summary>留空则使用本机自动生成的设备标识。</summary>
     public string DeviceIdOverride { get; set; } = string.Empty;
     public string DeviceName { get; set; } = string.Empty;

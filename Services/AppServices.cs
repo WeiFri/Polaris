@@ -143,6 +143,12 @@ public static class AppServices
         Log.PurgeOldFiles(Config.Current.General.LogRetentionDays);
         Config.ConfigChanged += OnConfigChanged;
 
+        // Load() 发生在订阅之前，启动阶段的迁移提示要在这里补记一条日志
+        if (Config.CloudApiKeyMigratedOnLoad)
+        {
+            Log.Info("App", "检测到旧版明文云端 API Key，已迁移为 DPAPI 加密并写回配置文件");
+        }
+
         // 2) 监控
         Monitor = new ResourceMonitorService(Config, Log);
 

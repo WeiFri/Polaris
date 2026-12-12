@@ -32,11 +32,21 @@
                                       DisplayMemberPath="Display"
                                       SelectedValuePath="Value"
                                       SelectedValue="{Binding Mode, Mode=TwoWay}" />
-                            <PasswordBox x:Name="ApiKeyBox"
-                                         Header="API Key（可选）"
-                                         Width="320"
-                                         PasswordChanged="ApiKeyBox_PasswordChanged" />
+                            <StackPanel Spacing="4">
+                                <PasswordBox x:Name="ApiKeyBox"
+                                             Header="API Key（可选）"
+                                             Width="320"
+                                             PlaceholderText="留空表示不修改已保存的密钥"
+                                             PasswordChanged="ApiKeyBox_PasswordChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{Binding MaskedKeyText}" Opacity="0.8" VerticalAlignment="Center" />
+                                    <Button Content="清除密钥" Command="{Binding ClearKeyCommand}" IsEnabled="{Binding HasStoredKey}" />
+                                </StackPanel>
+                            </StackPanel>
                         </StackPanel>
+
+                        <TextBlock Text="API Key 用 DPAPI 加密保存，只在当前 Windows 用户与本机可解密；换机器或换用户后需要重新填写。"
+                                   Style="{StaticResource MutedTextStyle}" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <Button Content="保存配置"

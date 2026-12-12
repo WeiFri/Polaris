@@ -48,7 +48,7 @@ SmartPCManager/
 │   ├── AiDiagnosticService.cs      本地诊断 + 固定修复动作表
 │   ├── LlmClient.cs                OpenAI 兼容大模型客户端（API Key 经 DPAPI 加密）
 │   ├── DeviceIdentity.cs           设备唯一标识
-│   ├── CloudClient.cs              WebSocket + HTTP 轮询客户端
+│   ├── CloudClient.cs              WebSocket + HTTP 轮询客户端（API Key 经 DPAPI 加密）
 │   ├── LimiterService.cs           资源限制：规则匹配、作业对象、优先级/亲和性、QoS 同步
 │   └── FilePickerHelper.cs         文件选择器（unpackaged 窗口句柄绑定）
 │
@@ -203,10 +203,11 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 | 参数校验 | 远程只能启停本机配置里已列出的服务、只能清理本机已启用的清理项；不能点名停用 Defender、防火墙等安全服务 |
 | 配置补丁白名单 | 远程只能改 `monitor` / `optimization` 阈值 / `cleaner` 数值 / `limiter`（需授权）；`cloud`、`processWhitelist`、`customCleanItems`、`scheduledTasks`、`general` 一律拒绝 |
 | 频率限制 | 每分钟最多 30 条远程指令，超出直接拒绝 |
-| 凭据不外泄 | `config/get-config` 返回的 API Key 已脱敏；日志对 apiKey/token/secret/password 自动打码 |
+| 凭据不外泄 | `config/get-config` 返回的配置里，云端与大模型的凭据字段已清空；日志对 apiKey/token/secret/password 自动打码 |
 
 ### 传输与凭据
 
+- 云端与大模型的 API Key 都用 **DPAPI 加密**后写入 `config.json`（绑定当前 Windows 用户与当前机器），文件里不存明文；旧版本遗留的明文云端 Key 会在升级后第一次启动时自动迁移。
 - 非本机服务端**必须使用 https/wss**，否则拒绝连接并在界面提示（`Cloud.AllowInsecureTransport` 可放宽，默认关闭）。
 - 单条云端消息上限 1 MB，`module`/`command`/`id` 长度上限 128，防止异常服务端打爆内存或注入超长字段。
 - `Cloud.DeviceIdOverride` 只接受 8–64 位字母、数字、`-`、`_`，避免拼进 URL 造成路径穿越。
@@ -235,7 +236,7 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 
 ### 仍然存在的风险（务必知悉）
 
-- **API Key 以明文保存在 `config.json`**（便携模式要求同目录存放，未做加密）。请使用权限受限的专用 Key，不要与其它系统共用。
+- **API Key 以 DPAPI 密文保存在 `config.json`**（绑定当前 Windows 用户与当前机器）。它防的是"配置文件被拷走或泄露"，防不了"本机已被入侵"：同一用户下的任何进程都能解密。把便携目录换到另一台机器或另一个用户后，密钥无法解密，需要在对应页面重新填写。仍建议使用权限受限的专用 Key，不要与其它系统共用。
 - **持有 API Key 的人可以执行被授权的远程能力**。如果服务端被攻破，攻击者至少能做到"远程优化 / 清理"；把 `AllowRemoteShutdown` 保持关闭可以避免最严重的整机中断。
 - **插件机制一旦开启即等同任意代码执行**，只加载你自己编译或可信来源的 DLL。
 - 程序以管理员身份运行时，上述所有防护都作用在更高权限上——建议日常使用非管理员身份，只在需要清理系统目录、启停服务、配置 QoS 时提权。

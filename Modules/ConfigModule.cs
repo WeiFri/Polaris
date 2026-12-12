@@ -36,12 +36,14 @@ public sealed class ConfigModule : ModuleBase
         {
             case "get-config":
             {
-                // 脱敏：云端 API Key 不通过命令结果外泄（远程指令日志、UI、导出结果都可能看到它）
+                // 脱敏：云端与大模型的凭据都不通过命令结果外泄（远程指令日志、UI、导出结果都可能看到它）
                 var redacted = Context.ConfigManager.CloneCurrent();
-                if (!string.IsNullOrEmpty(redacted.Cloud.ApiKey)) redacted.Cloud.ApiKey = MaskSecret(redacted.Cloud.ApiKey);
 
-                // 大模型密钥整段清空：它本来就是本机 DPAPI 密文，云端拿到也没有任何用处，
+                // 云端：旧版明文字段（正常为空）与 DPAPI 密文都不给。
+                // 大模型密钥同理：它本来就是本机 DPAPI 密文，云端拿到也没有任何用处，
                 // 但"把凭据密文发出去"本身就不该发生，所以直接不给。
+                redacted.Cloud.ApiKey = null;
+                redacted.Cloud.ApiKeyProtected = string.Empty;
                 redacted.Ai.ApiKeyProtected = string.Empty;
 
                 return Task.FromResult(CommandResult.Ok("OK",
@@ -112,8 +114,4 @@ public sealed class ConfigModule : ModuleBase
                 return Task.FromResult(CommandResult.Fail($"未知命令：{command}"));
         }
     }
-
-    /// <summary>保留末 4 位以便核对，其余用 * 遮盖。</summary>
-    private static string MaskSecret(string value)
-        => value.Length <= 4 ? "****" : new string('*', value.Length - 4) + value[^4..];
 }

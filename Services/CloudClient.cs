@@ -65,6 +65,7 @@ public sealed class CloudClient : IAsyncDisposable
     private readonly ILogSink _log;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(35) };
     private bool _insecureWarned;
+    private bool _apiKeyWarned;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly string _deviceId;
 
@@ -180,7 +181,8 @@ public sealed class CloudClient : IAsyncDisposable
         _ws?.Dispose();
         _ws = new ClientWebSocket();
         _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(Math.Max(5, cloud.HeartbeatSeconds));
-        if (!string.IsNullOrEmpty(cloud.ApiKey)) _ws.Options.SetRequestHeader("X-Api-Key", cloud.ApiKey);
+        var wsApiKey = ResolveApiKey();
+        if (!string.IsNullOrEmpty(wsApiKey)) _ws.Options.SetRequestHeader("X-Api-Key", wsApiKey);
 
         await _ws.ConnectAsync(uri, ct).ConfigureAwait(false);
         SetState(CloudConnectionState.Connected);
@@ -449,7 +451,7 @@ public sealed class CloudClient : IAsyncDisposable
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post, BuildHttpUri(relativePath)) { Content = content };
 
-        var apiKey = _config.Current.Cloud.ApiKey;
+        var apiKey = ResolveApiKey();
         if (!string.IsNullOrEmpty(apiKey)) request.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
 
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
@@ -461,7 +463,7 @@ public sealed class CloudClient : IAsyncDisposable
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, BuildHttpUri(relativePath));
 
-        var apiKey = _config.Current.Cloud.ApiKey;
+        var apiKey = ResolveApiKey();
         if (!string.IsNullOrEmpty(apiKey)) request.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
 
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
@@ -540,6 +542,26 @@ public sealed class CloudClient : IAsyncDisposable
         {
             // 取消时直接返回
         }
+    }
+
+    /// <summary>
+    /// 取出云端 API Key：优先解密 DPAPI 密文；旧版本遗留的明文字段只在迁移失败时兜底。
+    /// 密文存在但解不开（配置来自其它机器或用户）时按"未配置"处理，并只告警一次。
+    /// </summary>
+    private string? ResolveApiKey()
+    {
+        var cloud = _config.Current.Cloud;
+
+        if (SecretProtector.TryUnprotect(cloud.ApiKeyProtected, out var plain)) return plain;
+        if (!string.IsNullOrEmpty(cloud.ApiKey)) return cloud.ApiKey;
+
+        if (!string.IsNullOrEmpty(cloud.ApiKeyProtected) && !_apiKeyWarned)
+        {
+            _apiKeyWarned = true;
+            _log.Warn("Cloud", "已保存的 API Key 无法在本机解密（配置可能来自其它机器或用户），本次连接不带认证头");
+        }
+
+        return null;
     }
 
     private Uri BuildHttpUri(string relativePath)

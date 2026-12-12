@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SmartPCManager.Native;
 
 namespace SmartPCManager.Config;
 
@@ -51,6 +52,9 @@ public sealed class ConfigManager
 
     /// <summary>EXE 同级目录是否可写；不可写时会回落到 LocalAppData。</summary>
     public bool IsPortablePathWritable { get; private set; } = true;
+
+    /// <summary>本次 Load() 是否把旧版明文云端 API Key 迁移成了 DPAPI 密文（供启动日志留痕）。</summary>
+    public bool CloudApiKeyMigratedOnLoad { get; private set; }
 
     public event EventHandler<ConfigChangedEventArgs>? ConfigChanged;
 
@@ -110,8 +114,14 @@ public sealed class ConfigManager
             var json = ReadConfigText(ConfigPath);
             var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? AppConfig.CreateDefault();
             config.Validate();
+
+            // 旧配置里的明文云端 Key 立刻换成 DPAPI 密文并落盘，不让明文在磁盘上多留一次
+            var migrated = MigrateCloudApiKey(config);
+
             Current = config;
-            RaiseChanged("已加载配置文件");
+            CloudApiKeyMigratedOnLoad = migrated;
+            if (migrated) Save();
+            RaiseChanged(migrated ? "已加载配置文件，云端 API Key 已迁移为 DPAPI 加密" : "已加载配置文件");
         }
         catch (Exception ex)
         {
@@ -127,6 +137,9 @@ public sealed class ConfigManager
 
     public void Save()
     {
+        // 最后一道防线：无论哪条路径改了配置，都不允许把明文云端 Key 写进文件
+        MigrateCloudApiKey(Current);
+
         var json = JsonSerializer.Serialize(Current, JsonOptions);
         WriteAllTextAtomic(ConfigPath, json);
     }
@@ -134,7 +147,12 @@ public sealed class ConfigManager
     /// <summary>导出当前配置到指定文件。</summary>
     public void Export(string path)
     {
-        var json = JsonSerializer.Serialize(Current, JsonOptions);
+        // 导出文件可能被拷到别的机器或发给别人：明文字段一律不带出去
+        // （正常情况下它本来就是空的；DPAPI 密文保留，同一台机器上导入后可直接恢复）
+        var snapshot = Clone(Current);
+        snapshot.Cloud.ApiKey = null;
+
+        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
         WriteAllTextAtomic(path, json);
     }
 
@@ -200,6 +218,30 @@ public sealed class ConfigManager
     }
 
     // ---------------- 内部实现 ----------------
+
+    /// <summary>
+    /// 把旧配置里的明文云端 API Key 迁移成 DPAPI 密文，返回是否真的发生了迁移。
+    ///
+    /// 导入、补丁、整体替换都会经过 Save()，所以迁移点放在 Save() 与 Load() 两处：
+    /// Save() 保证"任何路径都不落明文"，Load() 保证"升级后第一次启动就把磁盘上的明文换掉"。
+    /// 导出走的是另一条路：它在序列化前直接把明文字段清掉。
+    /// DPAPI 不可用时保留明文（本次运行照常可用，下次启动再试），绝不因为加密失败丢配置。
+    /// </summary>
+    private static bool MigrateCloudApiKey(AppConfig config)
+    {
+        if (string.IsNullOrEmpty(config.Cloud.ApiKey)) return false;
+
+        try
+        {
+            config.Cloud.ApiKeyProtected = SecretProtector.Protect(config.Cloud.ApiKey);
+            config.Cloud.ApiKey = null;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private void RaiseChanged(string reason)
         => ConfigChanged?.Invoke(this, new ConfigChangedEventArgs { Config = Current, Reason = reason });
