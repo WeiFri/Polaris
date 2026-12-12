@@ -44,6 +44,11 @@
                                 </StackPanel>
                             </Border>
                         </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="作者的话" Style="{StaticResource MutedTextStyle}" />
+                            <TextBlock Text="{Binding AuthorNote}" FontSize="15" TextWrapping="Wrap" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 

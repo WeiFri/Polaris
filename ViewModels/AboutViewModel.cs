@@ -29,6 +29,9 @@ public sealed class AboutViewModel : ObservableObject
 
     public string Developers => "微周WeiChow · MiniMax";
 
+    /// <summary>「关于」页「作者的话」里展示的开发声明。</summary>
+    public string AuthorNote => "本项目由 MiniMax 开发";
+
     public string BaseDirectory { get; } = AppPaths.BaseDirectory;
 
     public string RuntimeVersion => RuntimeInformation.FrameworkDescription;
@@ -96,6 +99,7 @@ public sealed class AboutViewModel : ObservableObject
         {
             $"{AppName} v{Version}",
             $"开发者：{Developers}",
+            $"作者的话：{AuthorNote}",
             $"系统：{OsVersion}",
             $"架构：{Architecture}",
             $"运行时：{RuntimeVersion}",
