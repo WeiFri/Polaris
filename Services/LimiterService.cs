@@ -1,0 +1,531 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using SmartPCManager.Config;
+using SmartPCManager.Native;
+
+namespace SmartPCManager.Services;
+
+/// <summary>单条规则的运行状态（供界面展示）。</summary>
+public sealed class LimiterRuleStatus
+{
+    public string RuleId { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string TargetType { get; init; } = "process";
+    public string Target { get; init; } = string.Empty;
+    public string Detail { get; init; } = string.Empty;
+    public bool Enabled { get; init; }
+    public int AttachedProcesses { get; init; }
+    public string QosState { get; init; } = "未启用";
+    public string ResolvedIps { get; init; } = string.Empty;
+    public string? Error { get; init; }
+
+    /// <summary>启用状态文本（界面展示用）。</summary>
+    public string StateText => Enabled ? "已启用" : "已停用";
+
+    /// <summary>切换按钮上的动作词：已启用的规则按钮显示「停用」，反之显示「启用」。</summary>
+    public string ToggleText => Enabled ? "停用" : "启用";
+
+    /// <summary>已挂载进程数文本（界面展示用）。</summary>
+    public string AttachedText => AttachedProcesses > 0 ? $"已限制 {AttachedProcesses} 个进程" : "当前没有匹配的进程";
+}
+
+/// <summary>
+/// 资源限制服务：把配置里的规则落到正在运行的进程上。
+///
+/// 三类限制的落点：
+/// - CPU 上限      → Job Object 硬上限（规则内所有进程共享额度）
+/// - 优先级/亲和性 → SetPriorityClass / SetProcessAffinityMask（按记录的原值恢复）
+/// - 出站带宽      → Windows QoS 策略（默认关闭，需管理员，会写系统策略存储）
+///
+/// 解除限制的方式：CPU 上限通过清零作业速率控制标志解除（进程无法移出作业）；
+/// 优先级与亲和性按原值恢复；QoS 策略通过删除策略解除。
+/// </summary>
+public sealed class LimiterService : IDisposable
+{
+    private readonly object _lock = new();
+    private readonly ILogSink _log;
+    private readonly Dictionary<string, RuleRuntime> _runtimes = new(StringComparer.OrdinalIgnoreCase);
+
+    public LimiterService(ILogSink log) => _log = log;
+
+    /// <summary>把全部规则套用到当前进程；新启动的进程由定时扫描补上。</summary>
+    public void ApplyAll(AppConfig config, CancellationToken ct)
+    {
+        var rules = config.Limiter.Rules;
+
+        // 1) 释放"已删除 / 已禁用 / 非进程类"规则占用的进程限制
+        lock (_lock)
+        {
+            foreach (var kv in _runtimes.ToList())
+            {
+                var rule = rules.FirstOrDefault(r => string.Equals(r.Id, kv.Key, StringComparison.OrdinalIgnoreCase));
+                var needsProcessLimits = rule is { Enabled: true, TargetType: "process" };
+
+                if (needsProcessLimits) continue;
+
+                ReleaseProcessLimits(kv.Value);
+
+                if (rule == null)
+                {
+                    RemoveQosForRuntime(kv.Value);
+                    _runtimes.Remove(kv.Key);
+                }
+            }
+        }
+
+        // 2) 套用启用中的进程规则
+        var processRules = rules
+            .Where(r => r.Enabled && r.TargetType == "process" && !string.IsNullOrWhiteSpace(r.ProcessName))
+            .ToList();
+
+        if (processRules.Count > 0)
+        {
+            var samples = NativeProcess.Sample();
+            PruneDeadProcesses(samples.Select(x => x.Pid));
+
+            var protectedSet = ProcessOptimizerService.BuildProtectedSet(config);
+            var selfPid = Environment.ProcessId;
+
+            foreach (var rule in processRules)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var wanted = NormalizeName(rule.ProcessName);
+
+                foreach (var sample in samples)
+                {
+                    if (sample.Pid <= 4 || sample.Pid == selfPid) continue;
+                    if (!string.Equals(NormalizeName(sample.Name), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (protectedSet.Contains(sample.Name)) continue;
+
+                    ApplyToProcess(rule, sample.Pid);
+                }
+            }
+        }
+
+        // 3) 同步 QoS 带宽策略
+        SyncQosPolicies(config);
+    }
+
+    private void ApplyToProcess(LimitRuleDefinition rule, int pid)
+    {
+        lock (_lock)
+        {
+            if (!_runtimes.TryGetValue(rule.Id, out var runtime))
+            {
+                runtime = new RuleRuntime();
+                _runtimes[rule.Id] = runtime;
+            }
+
+            // 记录原始优先级/亲和性，便于解除时恢复
+            if (!runtime.Originals.ContainsKey(pid))
+            {
+                NativeProcessLimits.TryGetPriority(pid, out var originalPriority);
+                NativeProcessLimits.TryGetAffinity(pid, out var originalAffinity);
+                runtime.Originals[pid] = (originalPriority, originalAffinity);
+            }
+
+            if (rule.CpuLimitPercent is > 0)
+            {
+                runtime.Job ??= new CpuRateJob($"SmartPCJob_{rule.Id}");
+
+                if (!runtime.Job.IsValid)
+                {
+                    runtime.LastError = runtime.Job.LastError ?? "无法创建作业对象";
+                }
+                else
+                {
+                    if (!runtime.Assigned.Contains(pid))
+                    {
+                        if (runtime.Job.TryAssign(pid)) runtime.Assigned.Add(pid);
+                        else runtime.LastError = runtime.Job.LastError;
+                    }
+
+                    // 每次都重新下发速率，规则被修改后能立即生效
+                    if (!runtime.Job.SetHardCapPercent(rule.CpuLimitPercent.Value))
+                    {
+                        runtime.LastError = runtime.Job.LastError;
+                    }
+                }
+            }
+
+            if (rule.Priority is >= 0 and <= 2)
+            {
+                var priorityClass = rule.Priority.Value switch
+                {
+                    1 => NativeMethods.BELOW_NORMAL_PRIORITY_CLASS,
+                    2 => NativeMethods.IDLE_PRIORITY_CLASS,
+                    _ => NativeMethods.NORMAL_PRIORITY_CLASS
+                };
+
+                if (!NativeProcessLimits.TrySetPriority(pid, priorityClass, out var error))
+                {
+                    runtime.LastError = error;
+                }
+            }
+
+            if (rule.AffinityMask is > 0 && !NativeProcessLimits.TrySetAffinity(pid, rule.AffinityMask.Value, out var affinityError))
+            {
+                runtime.LastError = affinityError;
+            }
+        }
+    }
+
+    /// <summary>同步 QoS 策略：按当前配置创建/更新/删除本程序创建的策略。</summary>
+    private void SyncQosPolicies(AppConfig config)
+    {
+        var limiter = config.Limiter;
+
+        lock (_lock)
+        {
+            foreach (var rule in limiter.Rules)
+            {
+                var shouldHavePolicy = limiter.QosEnabled && rule.Enabled && rule.BandwidthKbps is > 0;
+
+                if (!_runtimes.TryGetValue(rule.Id, out var runtime))
+                {
+                    if (!shouldHavePolicy) continue;
+
+                    runtime = new RuleRuntime();
+                    _runtimes[rule.Id] = runtime;
+                }
+
+                if (!shouldHavePolicy)
+                {
+                    RemoveQosForRuntime(runtime);
+                    continue;
+                }
+
+                var signature = BuildSignature(rule);
+
+                // 网站规则的远端 IP 可能随 CDN 变化，每 10 分钟重新解析一次
+                var needResolve = rule.TargetType == "website"
+                                  && (runtime.LastResolveTime == null
+                                      || DateTime.UtcNow - runtime.LastResolveTime > TimeSpan.FromMinutes(10));
+
+                // 规则内容没变（且不需要重新解析）就不重复创建
+                if (!needResolve && runtime.QosSignature == signature && runtime.QosPolicyNames.Count > 0)
+                {
+                    runtime.QosState = "已生效";
+                    continue;
+                }
+
+                var result = CreatePolicy(rule, runtime);
+                runtime.QosState = result.Success ? "已生效" : $"失败：{result.Message}";
+                runtime.LastError = result.Success ? null : result.Message;
+            }
+        }
+    }
+
+    private static string BuildSignature(LimitRuleDefinition rule)
+        => $"{rule.TargetType}|{rule.ProcessName}|{rule.Domain}|{rule.BandwidthKbps}";
+
+    private static QosResult CreatePolicy(LimitRuleDefinition rule, RuleRuntime runtime)
+    {
+        var bitsPerSecond = rule.BandwidthKbps!.Value * 1000L;
+
+        return rule.TargetType == "website"
+            ? CreateWebsitePolicies(rule, runtime, bitsPerSecond)
+            : CreateProcessPolicy(rule, runtime, bitsPerSecond);
+    }
+
+    /// <summary>
+    /// 网站规则：把域名解析成 IPv4 后，**每个地址建一条策略**
+    /// （New-NetQosPolicy 的 -IPDstPrefixMatchCondition 只接受单个字符串）。
+    /// </summary>
+    private static QosResult CreateWebsitePolicies(LimitRuleDefinition rule, RuleRuntime runtime, long bitsPerSecond)
+    {
+        var ips = ResolveDomain(rule.Domain);
+        runtime.LastResolveTime = DateTime.UtcNow;
+
+        if (ips.Count == 0)
+        {
+            RemoveQosForRuntime(runtime);
+            runtime.QosSignature = null;
+            runtime.ResolvedIps = ips;
+            return new QosResult(false, $"无法解析域名 {rule.Domain}");
+        }
+
+        // 地址集合没变、策略也都在：不必重建（避免每轮都调 PowerShell）
+        if (runtime.QosSignature == BuildSignature(rule)
+            && runtime.QosPolicyNames.Count == ips.Count
+            && runtime.ResolvedIps.SequenceEqual(ips, StringComparer.Ordinal))
+        {
+            runtime.ResolvedIps = ips;
+            return new QosResult(true, "策略已生效");
+        }
+
+        // 地址变了：先清掉旧策略，再按新地址重建
+        var leftovers = new List<string>();
+
+        foreach (var name in runtime.QosPolicyNames.ToList())
+        {
+            // 删不掉的保留在列表里，后续扫描继续重试，避免遗留策略在后台继续限速
+            if (!NativeQos.RemovePolicy(name, out _).Success) leftovers.Add(name);
+        }
+
+        var created = new List<string>();
+        string? error = null;
+
+        for (var i = 0; i < ips.Count; i++)
+        {
+            var policyName = $"{NativeQos.PolicyPrefix}{rule.Id}_{i + 1}";
+            var result = NativeQos.CreateThrottlePolicy(policyName, null, ips[i], bitsPerSecond);
+
+            if (result.Success) created.Add(policyName);
+            else error ??= result.Message;
+        }
+
+        runtime.ResolvedIps = ips;
+        runtime.QosPolicyNames.Clear();
+        runtime.QosPolicyNames.AddRange(created);
+        runtime.QosPolicyNames.AddRange(leftovers);
+        runtime.QosSignature = created.Count > 0 ? BuildSignature(rule) : null;
+
+        return created.Count > 0
+            ? new QosResult(true, $"已为 {created.Count} 个地址创建限速策略")
+            : new QosResult(false, error ?? "创建限速策略失败");
+    }
+
+    /// <summary>进程规则：需要可执行文件完整路径（从正在运行的进程解析）。</summary>
+    private static QosResult CreateProcessPolicy(LimitRuleDefinition rule, RuleRuntime runtime, long bitsPerSecond)
+    {
+        var policyName = $"{NativeQos.PolicyPrefix}{rule.Id}";
+        string? appPath = null;
+
+        if (!string.IsNullOrWhiteSpace(rule.ProcessName))
+        {
+            var wanted = NormalizeName(rule.ProcessName);
+
+            foreach (var sample in NativeProcess.Sample())
+            {
+                if (!string.Equals(NormalizeName(sample.Name), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+                if (NativeProcess.TryGetImagePath(sample.Pid, out var path)) appPath = path;
+                break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            runtime.QosPolicyNames.Clear();
+            runtime.QosSignature = null;
+            return new QosResult(false, "进程未运行，无法解析完整路径（启动后自动重试）");
+        }
+
+        var createResult = NativeQos.CreateThrottlePolicy(policyName, appPath, null, bitsPerSecond);
+
+        runtime.QosPolicyNames.Clear();
+        if (createResult.Success) runtime.QosPolicyNames.Add(policyName);
+        runtime.QosSignature = createResult.Success ? BuildSignature(rule) : null;
+
+        return createResult;
+    }
+
+    private static void RemoveQosForRuntime(RuleRuntime runtime)
+    {
+        if (runtime.QosPolicyNames.Count == 0)
+        {
+            runtime.QosState = "未启用";
+            return;
+        }
+
+        var failed = 0;
+        string? lastError = null;
+
+        foreach (var name in runtime.QosPolicyNames.ToList())
+        {
+            var result = NativeQos.RemovePolicy(name, out _);
+            if (result.Success) continue;
+
+            failed++;
+            lastError = result.Message;
+        }
+
+        if (failed == 0)
+        {
+            runtime.QosPolicyNames.Clear();
+            runtime.QosSignature = null;
+            runtime.QosState = "未启用";
+        }
+        else
+        {
+            // 保留未删除成功的策略名，下次扫描继续尝试
+            runtime.QosState = $"移除失败：{lastError}";
+        }
+    }
+
+    /// <summary>解析域名的 IPv4 地址（最多 16 个）。</summary>
+    public static IReadOnlyList<string> ResolveDomain(string domain)
+    {
+        try
+        {
+            return Dns.GetHostAddresses(domain)
+                .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
+                .Select(a => a.ToString())
+                .Distinct()
+                .Take(16)
+                .ToList();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public IReadOnlyList<LimiterRuleStatus> GetStatuses(AppConfig config)
+    {
+        lock (_lock)
+        {
+            var list = new List<LimiterRuleStatus>();
+
+            foreach (var rule in config.Limiter.Rules)
+            {
+                _runtimes.TryGetValue(rule.Id, out var runtime);
+
+                list.Add(new LimiterRuleStatus
+                {
+                    RuleId = rule.Id,
+                    Name = string.IsNullOrWhiteSpace(rule.Name) ? rule.Id : rule.Name,
+                    TargetType = rule.TargetType,
+                    Target = rule.TargetType == "website" ? rule.Domain : rule.ProcessName,
+                    Detail = Describe(rule),
+                    Enabled = rule.Enabled,
+                    AttachedProcesses = runtime?.Assigned.Count ?? 0,
+                    QosState = rule.BandwidthKbps is > 0
+                        ? (config.Limiter.QosEnabled ? runtime?.QosState ?? "待同步" : "未启用（QoS 关闭）")
+                        : "未设置",
+                    ResolvedIps = runtime == null || runtime.ResolvedIps.Count == 0
+                        ? string.Empty
+                        : string.Join(", ", runtime.ResolvedIps),
+                    Error = runtime?.LastError
+                });
+            }
+
+            return list;
+        }
+    }
+
+    private static string Describe(LimitRuleDefinition rule)
+    {
+        var parts = new List<string>();
+
+        if (rule.CpuLimitPercent is > 0) parts.Add($"CPU ≤ {rule.CpuLimitPercent}%");
+        if (rule.Priority is >= 0 and <= 2)
+            parts.Add($"优先级 {rule.Priority switch { 1 => "低于正常", 2 => "空闲", _ => "正常" }}");
+        if (rule.AffinityMask is > 0) parts.Add($"亲和性 0x{rule.AffinityMask.Value:X}");
+        if (rule.BandwidthKbps is > 0) parts.Add($"出站 ≤ {rule.BandwidthKbps} Kbps");
+
+        return parts.Count == 0 ? "未设置任何限制" : string.Join("｜", parts);
+    }
+
+    /// <summary>解除全部限制：清零作业速率控制、恢复优先级与亲和性，并按需移除 QoS 策略。</summary>
+    public void ReleaseAll(bool removeQos)
+    {
+        lock (_lock)
+        {
+            foreach (var runtime in _runtimes.Values)
+            {
+                ReleaseProcessLimits(runtime);
+                if (removeQos) RemoveQosForRuntime(runtime);
+            }
+
+            _runtimes.Clear();
+        }
+
+        _log.Info("Limiter", removeQos ? "已解除全部限制并移除 QoS 策略" : "已解除全部限制（QoS 策略保留）");
+    }
+
+    /// <summary>移除本程序创建的全部 QoS 策略。</summary>
+    public QosResult RemoveAllQosPolicies()
+    {
+        var result = NativeQos.RemoveAllPolicies(out _);
+
+        lock (_lock)
+        {
+            foreach (var runtime in _runtimes.Values)
+            {
+                runtime.QosPolicyNames.Clear();
+                runtime.QosSignature = null;
+                runtime.QosState = "未启用";
+            }
+        }
+
+        _log.Info("Limiter", result.Message);
+        return result;
+    }
+
+    /// <summary>只解除进程类限制（作业 / 优先级 / 亲和性），不动 QoS 策略。</summary>
+    private static void ReleaseProcessLimits(RuleRuntime runtime)
+    {
+        runtime.Job?.ClearRateControl();
+
+        foreach (var (pid, original) in runtime.Originals.ToList())
+        {
+            NativeProcessLimits.TrySetPriority(pid, original.Priority, out _);
+            if (original.Affinity > 0) NativeProcessLimits.TrySetAffinity(pid, original.Affinity, out _);
+        }
+
+        runtime.Originals.Clear();
+        runtime.Assigned.Clear();
+
+        runtime.Job?.Dispose();
+        runtime.Job = null;
+    }
+
+    /// <summary>清理已退出进程的记录，避免集合无限增长与 PID 复用导致误恢复。</summary>
+    private void PruneDeadProcesses(IEnumerable<int> livePids)
+    {
+        var live = new HashSet<int>(livePids);
+
+        lock (_lock)
+        {
+            foreach (var runtime in _runtimes.Values)
+            {
+                foreach (var pid in runtime.Assigned.Where(p => !live.Contains(p)).ToList())
+                {
+                    runtime.Assigned.Remove(pid);
+                }
+
+                foreach (var pid in runtime.Originals.Keys.Where(p => !live.Contains(p)).ToList())
+                {
+                    runtime.Originals.Remove(pid);
+                }
+            }
+        }
+    }
+
+    private static string NormalizeName(string name)
+    {
+        var trimmed = name.Trim();
+
+        if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^4];
+        }
+
+        // 允许直接填完整路径
+        var slash = trimmed.LastIndexOf('\\');
+        return slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+    }
+
+    public void Dispose() => ReleaseAll(removeQos: false);
+
+    private sealed class RuleRuntime
+    {
+        public CpuRateJob? Job;
+        public readonly HashSet<int> Assigned = new();
+        public readonly Dictionary<int, (uint Priority, long Affinity)> Originals = new();
+        /// <summary>本规则当前创建的 QoS 策略名（网站规则可能对应多条）。</summary>
+        public readonly List<string> QosPolicyNames = new();
+        public string? QosSignature;
+        /// <summary>网站规则最近一次解析域名的时间（用于定期重新解析 CDN 地址）。</summary>
+        public DateTime? LastResolveTime;
+        public string QosState = "未启用";
+        public string? LastError;
+        public IReadOnlyList<string> ResolvedIps = Array.Empty<string>();
+    }
+}

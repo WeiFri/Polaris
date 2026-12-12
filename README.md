@@ -1,0 +1,249 @@
+# Polaris
+
+WinUI 3 + .NET 8 实现的模块化智能电脑管理工具：系统智能优化、垃圾清理、系统控制、资源限制、
+AI 诊断、云端远程管理。支持免安装便携运行（自包含单文件 EXE）。
+
+> 命名说明：应用对外名称与文件名是 **Polaris**（EXE、窗口标题、图标、关于页）。
+> 代码内部命名空间仍是 `SmartPCManager.*`——命名空间属于代码组织方式，改名要动 60+ 源文件
+> 并连带影响插件契约，因此刻意保持不变。新增代码请继续使用 `SmartPCManager.*` 命名空间。
+
+## 目录结构
+
+```
+SmartPCManager/
+├── SmartPCManager.sln              解决方案
+├── SmartPCManager.csproj           项目文件（WinUI 3 / 自包含 / 单文件）
+├── app.manifest                    应用清单（asInvoker、PerMonitorV2 DPI）
+├── App.xaml / App.xaml.cs          应用入口
+├── MainWindow.xaml / .cs           主窗口（侧边导航 + 内容区 + 主题）
+│
+├── Core/                           业务模块层：模块契约与调度
+│   ├── ModuleContracts.cs          IModule / ModuleBase / CommandResult / ProgressReport
+│   ├── EventBus.cs                 轻量事件总线
+│   └── ModuleManager.cs            模块发现（内置 + 插件）、生命周期、命令分发
+│
+├── Config/                         配置管理
+│   ├── AppConfig.cs                全部配置项（POCO）
+│   └── ConfigManager.cs            加载/保存/导入/导出/恢复默认/增量补丁
+│
+├── Native/                         系统 API 封装层（P/Invoke）
+│   ├── NativeMethods.cs            Kernel32/User32/Advapi32/PowrProf/Ntdll/Shell32 声明
+│   ├── NativeProcess.cs            低开销进程采样（EnumProcesses + 最小权限句柄）
+│   ├── NativeMemory.cs             内存状态、工作集整理（带阈值/跳过谓词）、备用列表清理
+│   ├── NativePower.cs              关机/重启/注销/睡眠/休眠/锁屏/提权
+│   ├── NativeSystem.cs             权限、CPU 时间片、磁盘空间、磁盘繁忙度
+│   ├── NativeVisualEffects.cs      视觉效果精简、回收站
+│   ├── NativeJobObject.cs          作业对象：CPU 速率硬上限（JOBOBJECT_CPU_RATE_CONTROL）
+│   ├── NativeProcessLimits.cs      进程优先级类、CPU 亲和性读写
+│   └── NativeQos.cs                Windows QoS 限速策略（New/Remove/Get-NetQosPolicy）
+│
+├── Services/                       业务模块层：共享服务
+│   ├── AppServices.cs              宿主服务定位器
+│   ├── LogService.cs               内存 + 文件日志
+│   ├── ResourceMonitorService.cs   CPU/内存/磁盘/进程实时采样
+│   ├── RuleEngine.cs               规则化智能决策引擎
+│   ├── CleanerService.cs           垃圾扫描与清理
+│   ├── ProcessOptimizerService.cs  进程识别与安全终止
+│   ├── PerformanceTweakService.cs  视觉效果 / 后台服务优化
+│   ├── AiDiagnosticService.cs      本地诊断 + 固定修复动作表
+│   ├── LlmClient.cs                OpenAI 兼容大模型客户端（API Key 经 DPAPI 加密）
+│   ├── DeviceIdentity.cs           设备唯一标识
+│   ├── CloudClient.cs              WebSocket + HTTP 轮询客户端
+│   ├── LimiterService.cs           资源限制：规则匹配、作业对象、优先级/亲和性、QoS 同步
+│   └── FilePickerHelper.cs         文件选择器（unpackaged 窗口句柄绑定）
+│
+├── Modules/                        业务模块层：6 个核心功能模块
+│   ├── OptimizationModule.cs       模块1：AI 智能优化与清理
+│   ├── SystemControlModule.cs      模块2：系统控制 + 定时任务
+│   ├── ConfigModule.cs             模块3：配置管理
+│   ├── CloudModule.cs              模块4：云端远程控制
+│   ├── LimiterModule.cs            模块5：资源限制（CPU / 优先级 / 亲和性 / 出站带宽）
+│   └── AiModule.cs                 模块6：AI 诊断与修复（本地检测 + 大模型分析）
+│
+├── ViewModels/                     UI 层：视图模型
+├── Views/                          UI 层：页面（XAML + 后台逻辑）
+│   ├── DashboardPage / OptimizePage / AiPage / LimiterPage
+│   ├── SystemControlPage / CloudPage / PluginsPage / SettingsPage / AboutPage
+│   └── Sparkline.xaml / .cs        迷你趋势曲线控件（环形缓冲 + Polyline）
+├── Converters/                     UI 层：值转换器
+│   ├── BoolToVisibilityConverter.cs
+│   ├── LogLevelToBrushConverter.cs
+│   └── SeverityToBrushConverter.cs
+├── Assets/                         应用图标（Polaris.ico 窗口/任务栏，Polaris.png 关于页）
+├── tools/                          开发辅助脚本（make-icon.ps1 换图标、uia-helper.ps1 界面自动化）
+├── plugins/                        外部插件目录（运行时自动扫描 *.dll）
+└── docs/
+    ├── 部署与发布说明.md
+    ├── 云端通信协议.md
+    ├── 模块扩展开发示例.md
+    └── samples/StartupPlugin/      可直接编译的插件示例工程
+```
+
+## 三层架构
+
+```
+UI 层（Views / ViewModels）
+        │  只通过 ModuleManager.DispatchAsync(moduleId, command, args) 调用能力
+        ▼
+业务模块层（Modules / Services / Core）
+        │  只通过 Native/* 调用系统能力
+        ▼
+系统 API 封装层（Native，P/Invoke）
+```
+
+UI 不直接引用任何模块实现类，模块之间也不互相引用（跨模块调用走 `ModuleContext.Dispatch`）。
+
+## 六个核心模块与命令
+
+| 模块 Id | 名称 | 命令 |
+| --- | --- | --- |
+| `optimization` | AI 智能优化与清理 | optimize / release-memory / optimize-processes / kill-unresponsive / scan-junk / clean / set-visual-effects / set-services-optimization / set-auto-mode / get-status |
+| `system-control` | 系统控制 | shutdown / restart / hibernate / sleep / logoff / lock / abort / schedule-add / schedule-remove / schedule-list / run-as-admin |
+| `config` | 配置管理 | get-config / apply-patch / import / export / reset |
+| `cloud` | 云端远程控制 | connect / disconnect / status / send-status-now / set-server |
+| `limiter` | 资源限制 | list-rules / add-rule / remove-rule / toggle-rule / apply-now / resolve-domain / set-qos-enabled / remove-all-qos / release-all |
+| `ai` | AI 诊断与修复 | diagnose / analyze / list-actions / fix / test-connection |
+
+## 运行
+
+- 编译与发布见 `docs/部署与发布说明.md`
+- 首次运行会在 EXE 同级目录生成 `config.json`、`logs/`、`device.id`
+- 需要管理员权限的能力（清理 Windows 更新缓存、停止服务、清理备用内存列表）会自动降级并在界面提示，
+  可在「系统控制」页点击「以管理员身份重启本程序」
+
+## 自身资源占用优化（v1.1）
+
+| 优化点 | 做法 |
+| --- | --- |
+| 进程采样 | 走 `EnumProcesses` + `PROCESS_QUERY_LIMITED_INFORMATION` 快路径，不再每轮创建全量 `Process` 对象 |
+| 昂贵元数据 | 启动时间/窗口句柄/是否无响应按 PID 缓存，默认 30 秒刷新一次；`Responding` 只对有窗口的进程查询 |
+| 磁盘枚举 | 磁盘列表缓存 30 秒，每轮只更新容量数值 |
+| 无人订阅降频 | 界面未打开（无订阅者）时采样间隔自动降到 `Monitor.IdleSampleIntervalMs`（默认 2000ms） |
+| 界面刷新 | 仪表盘百分比属性做量化（变化 < 0.5% 不触发 `PropertyChanged`），减少绑定刷新与布局重算 |
+| 内存整理克制 | 跳过工作集 < `Optimization.MemoryTrimMinWorkingSetMb` 的小进程、白名单与系统关键进程 |
+| 清理可取消 | 扫描/删除循环支持取消令牌，单项文件数上限 `Cleaner.MaxFilesPerItem`，长任务每 500 个文件上报进度 |
+
+新增配置字段（均为默认值，向后兼容旧 `config.json`）：
+
+```jsonc
+"Monitor": {
+  "IdleSampleIntervalMs": 2000,     // 无订阅者时的降频采样间隔
+  "MetadataRefreshSeconds": 30,     // 进程元数据刷新周期
+  "DriveRefreshSeconds": 30         // 磁盘列表刷新周期
+},
+"Optimization": {
+  "MemoryTrimMinWorkingSetMb": 20,  // 小于该工作集的进程不整理
+  "MemoryTrimSkipProtected": true,  // 整理时跳过白名单与关键进程
+  "LastOptimizeTime": null          // 最近一次一键优化时间（界面展示）
+},
+"Cleaner": {
+  "MaxFilesPerItem": 500000         // 单项文件数预算
+}
+```
+
+## 资源限制（v1.2）
+
+限制指定**程序**或**网站**的 CPU 占用、进程优先级、CPU 亲和性与出站带宽（不做内存上限）。
+
+| 能力 | 实现方式 | 权限 | 是否写系统状态 |
+| --- | --- | --- | --- |
+| CPU 占用上限 | Job Object + `JOBOBJECT_CPU_RATE_CONTROL_HARD_CAP` | 普通用户 | 否 |
+| 进程优先级 | `SetPriorityClass`（解除时恢复原值） | 普通用户 | 否 |
+| CPU 亲和性 | `SetProcessAffinityMask`（解除时恢复原值） | 普通用户 | 否 |
+| 出站带宽 | Windows QoS 策略（`New-NetQosPolicy`） | **管理员** | **是**（系统策略存储） |
+
+关键语义与边界：
+
+- **QoS 默认关闭**，必须在「资源限制」页手动开启；开启后策略写入系统策略存储，默认退出时自动移除（`Limiter.RemoveQosOnExit`）。
+- **只限制出站流量**，入站带宽 Windows 原生无法按进程限制。
+- **限速只对新建连接生效**：策略创建前就已建立的长连接（例如正在进行的下载）需要重连后才会被限制。
+- **网站规则按域名解析出的 IPv4 地址限速**（最多 16 个），对使用 CDN 的大型站点不可靠；网站规则只能限带宽，不能设 CPU/优先级/亲和性。
+- `New-NetQosPolicy` 的远端地址参数（`-IPDstPrefixMatchCondition`）只接受单个地址，因此**网站规则会为每个解析出的 IP 各建一条策略**（`Polaris_<规则Id>_<序号>`）；域名每 10 分钟重新解析一次，地址集合变化时自动重建策略。
+- 策略统一使用 `-NetworkProfile All`，保证在域/专用/公用网络下都生效。
+- **CPU 上限是规则内所有进程共享的总额度**，不是每个进程各享一份。
+- 进程加入作业对象后**无法移出**，只能清除速率控制；因此规则被停用/删除时只清除限制，不迁移进程。
+- 匹配进程时自动跳过本程序自身、PID ≤ 4 的系统进程与受保护进程（白名单）；支持进程名、`xxx.exe` 或完整路径。
+- 模块停止、程序退出时自动解除全部限制并按配置移除 QoS 策略，避免"隐形残留"。
+- 云端远程调用 `limiter` 模块默认**禁用**，需本机把 `Cloud.AllowRemoteLimiter` 设为 `true`。
+
+新增配置节（向后兼容，旧 `config.json` 缺失时使用默认值）：
+
+```jsonc
+"Limiter": {
+  "QosEnabled": false,          // 是否启用 QoS 带宽限速（默认关闭）
+  "RemoveQosOnExit": true,      // 退出时移除本程序创建的 QoS 策略
+  "ScanIntervalSeconds": 5,     // 扫描新进程并套用规则的间隔
+  "Rules": [
+    {
+      "Id": "a1b2c3...",
+      "Name": "限制浏览器",
+      "Enabled": true,
+      "TargetType": "process",          // process | website
+      "ProcessName": "chrome",          // 进程名 / xxx.exe / 完整路径
+      "Domain": "",                     // 网站规则填写域名
+      "CpuLimitPercent": 50,            // 规则内所有进程共享的 CPU 硬上限
+      "Priority": 1,                    // 0=正常 1=低于正常 2=空闲；null=不调整
+      "AffinityMask": 15,               // 十进制掩码；null=不限制
+      "BandwidthKbps": 2048             // 出站带宽上限；null=不限制
+    }
+  ]
+}
+```
+
+## 安全设计（v1.3）
+
+远程控制是本项目风险最高的部分，v1.3 把授权模型从"默认放行"改成**默认拒绝**，并补齐了本地侧的防护。
+
+### 远程指令：白名单 + 参数校验
+
+| 防护 | 说明 |
+| --- | --- |
+| 模块/命令白名单 | 只有 `cloud`、`optimization`、`system-control`、`config`、`limiter` 五个内置模块中显式列出的命令可被远程调用；**未知模块与第三方插件一律拒绝** |
+| 永远拒绝的命令 | `config/import`、`config/export`（任意路径读写本地文件）、`system-control/run-as-admin`（远程提权）、`cloud/set-server`（防劫持连接） |
+| 参数校验 | 远程只能启停本机配置里已列出的服务、只能清理本机已启用的清理项；不能点名停用 Defender、防火墙等安全服务 |
+| 配置补丁白名单 | 远程只能改 `monitor` / `optimization` 阈值 / `cleaner` 数值 / `limiter`（需授权）；`cloud`、`processWhitelist`、`customCleanItems`、`scheduledTasks`、`general` 一律拒绝 |
+| 频率限制 | 每分钟最多 30 条远程指令，超出直接拒绝 |
+| 凭据不外泄 | `config/get-config` 返回的 API Key 已脱敏；日志对 apiKey/token/secret/password 自动打码 |
+
+### 传输与凭据
+
+- 非本机服务端**必须使用 https/wss**，否则拒绝连接并在界面提示（`Cloud.AllowInsecureTransport` 可放宽，默认关闭）。
+- 单条云端消息上限 1 MB，`module`/`command`/`id` 长度上限 128，防止异常服务端打爆内存或注入超长字段。
+- `Cloud.DeviceIdOverride` 只接受 8–64 位字母、数字、`-`、`_`，避免拼进 URL 造成路径穿越。
+
+### 本地侧防护
+
+| 防护 | 说明 |
+| --- | --- |
+| 插件默认不加载 | `General.EnablePlugins` 默认关闭：加载插件等同于以本程序权限执行任意代码，便携目录又常常可写 |
+| 清理路径校验 | 自定义清理项必须是绝对路径、不含 `..`、不是磁盘根目录、不能是系统/程序目录或用户资料目录，且至少两级目录；不合规项直接忽略并记录 |
+| 不跟随符号链接 | 扫描与删除都不进入 junction / 符号链接目录，避免删除范围越界 |
+| 受保护服务 | Defender、防火墙、事件日志、RPC、更新等 30 多个服务永远不允许启停 |
+| 进程终止复核 | 终止前复核进程名与启动时间，防止 PID 复用导致误杀 |
+| 单实例 | 启动时用命名互斥量保证只有一个实例，避免争抢配置、重复下发限速策略 |
+| 配置文件上限 | 读取配置/导入配置时限制 8 MB |
+
+### 远程授权开关（云端控制页可直接勾选，保存后生效）
+
+| 配置项 | 默认 | 作用 |
+| --- | --- | --- |
+| `Cloud.AllowRemoteOptimize` | true | 远程一键优化与清理 |
+| `Cloud.AllowRemoteShutdown` | **false** | 远程关机 / 重启 / 定时任务（唯一会造成整机中断的能力，默认关闭） |
+| `Cloud.AllowRemoteConfigWrite` | true | 远程修改配置（仅限白名单字段） |
+| `Cloud.AllowRemoteLimiter` | false | 远程管理资源限制规则 |
+| `Cloud.AllowInsecureTransport` | false | 允许明文连接非本机服务端 |
+
+### 仍然存在的风险（务必知悉）
+
+- **API Key 以明文保存在 `config.json`**（便携模式要求同目录存放，未做加密）。请使用权限受限的专用 Key，不要与其它系统共用。
+- **持有 API Key 的人可以执行被授权的远程能力**。如果服务端被攻破，攻击者至少能做到"远程优化 / 清理"；把 `AllowRemoteShutdown` 保持关闭可以避免最严重的整机中断。
+- **插件机制一旦开启即等同任意代码执行**，只加载你自己编译或可信来源的 DLL。
+- 程序以管理员身份运行时，上述所有防护都作用在更高权限上——建议日常使用非管理员身份，只在需要清理系统目录、启停服务、配置 QoS 时提权。
+
+## 说明与边界
+
+- 「AI 智能优化」实现为**规则化决策引擎**（阈值 + 持续时间 + 冷却），可审计、可调参，不含机器学习模型；
+  新增决策逻辑实现 `IOptimizationRule` 并注册到 `RuleEngine` 即可。
+- 视觉效果精简通过 `SystemParametersInfo` 实现，**只广播不写 INI/注册表**，当前会话生效，重启后恢复系统默认。
+- 后台服务优化只改变运行状态（停止/启动），不修改服务启动类型。
+- 内存释放的本质是把闲置页面交还系统（`EmptyWorkingSet` + 备用列表清理），不减少进程的实际内存需求。

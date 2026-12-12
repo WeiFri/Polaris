@@ -1,0 +1,25 @@
+# 构建产物与发布输出
+bin/
+obj/
+publish/
+.vs/
+
+# 运行时数据：配置里含密钥密文，device.id 是本机唯一标识，都不应入库
+config.json
+config.json.tmp
+config.json.corrupt-*.bak
+device.id
+logs/
+
+# 放进 plugins 目录的第三方插件二进制（仓库只保留 plugins/README.md）
+plugins/*.dll
+plugins/*.deps.json
+plugins/*.pdb
+
+# IDE / 系统杂项
+*.user
+*.suo
+*.userprefs
+.idea/
+Thumbs.db
+Desktop.ini

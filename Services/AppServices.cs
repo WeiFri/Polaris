@@ -1,0 +1,228 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
+using SmartPCManager.Config;
+using SmartPCManager.Core;
+using SmartPCManager.Services;
+
+namespace SmartPCManager.Services;
+
+/// <summary>
+/// 宿主服务定位器：集中创建并持有核心单例（配置、日志、事件总线、监控、模块管理器）。
+/// 作用是避免引入 DI 容器，同时让 UI 与模块都能拿到同一套实例。
+/// </summary>
+public static class AppServices
+{
+    public static LogService Log { get; } = new();
+    public static EventBus Events { get; } = new();
+
+    public static ConfigManager Config { get; private set; } = null!;
+    public static ResourceMonitorService Monitor { get; private set; } = null!;
+    public static ModuleManager Modules { get; private set; } = null!;
+
+    /// <summary>UI 线程调度队列，由主窗口在创建时赋值。</summary>
+    public static DispatcherQueue? UiDispatcher { get; set; }
+
+    public static Exception? StartupError { get; set; }
+    public static bool IsInitialized { get; private set; }
+
+    /// <summary>插件目录（EXE 同级 plugins\）。</summary>
+    public static string PluginDirectory => Path.Combine(AppContext.BaseDirectory, "plugins");
+
+    private static CancellationTokenSource? _shutdownCts;
+    private static Mutex? _instanceMutex;
+
+    /// <summary>
+    /// 重启标记文件：旧进程在拉起新进程前写入，新进程据此得知"旧实例正在退出"，
+    /// 从而愿意多等几秒再判定单实例冲突。没有这个标记时，重复双击 EXE 仍然立刻退出。
+    /// </summary>
+    private static string RestartMarkerPath => Path.Combine(AppContext.BaseDirectory, ".restarting");
+
+    /// <summary>
+    /// 确保只有一个实例在运行：两个实例会争抢 config.json、重复下发 QoS 限速策略，
+    /// 也会让云端出现两份设备会话。检查失败时放行，不阻塞启动。
+    /// </summary>
+    public static bool EnsureSingleInstance()
+    {
+        const string mutexName = @"Local\Polaris.SingleInstance";
+
+        try
+        {
+            // 存在重启标记时最多等 8 秒：旧进程退出需要一点时间（停模块、释放限速策略）
+            var deadline = DateTime.UtcNow.AddSeconds(File.Exists(RestartMarkerPath) ? 8 : 0);
+
+            while (true)
+            {
+                var mutex = new Mutex(true, mutexName, out var created);
+                if (created)
+                {
+                    _instanceMutex = mutex;
+                    TryDeleteRestartMarker();
+                    return true;
+                }
+
+                mutex.Dispose();
+
+                if (DateTime.UtcNow >= deadline)
+                {
+                    // 标记无论如何都要清掉，否则以后每次启动都会白等 8 秒
+                    TryDeleteRestartMarker();
+                    return false;
+                }
+
+                Thread.Sleep(200);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("App", $"单实例检查失败（{ex.Message}），继续启动");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 准备重启：写入标记并拉起新进程。调用方随后应退出当前进程（Application.Current.Exit）。
+    /// </summary>
+    public static bool PrepareRestart(out string error)
+    {
+        error = string.Empty;
+
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe))
+            {
+                error = "无法定位当前可执行文件路径";
+                return false;
+            }
+
+            File.WriteAllText(RestartMarkerPath, DateTime.Now.ToString("O"));
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                UseShellExecute = true
+            });
+
+            Log.Info("App", "已拉起新进程，当前进程即将退出");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            TryDeleteRestartMarker();
+            Log.Error("App", "准备重启失败", ex);
+            return false;
+        }
+    }
+
+    private static void TryDeleteRestartMarker()
+    {
+        try
+        {
+            if (File.Exists(RestartMarkerPath)) File.Delete(RestartMarkerPath);
+        }
+        catch
+        {
+            // 标记删不掉不影响启动，最多让下一次启动多等几秒
+        }
+    }
+
+    public static async Task InitializeAsync()
+    {
+        if (IsInitialized) return;
+
+        // 1) 配置
+        Config = new ConfigManager();
+        Config.Load();
+        Log.WriteToFile = Config.Current.General.WriteLogToFile;
+        Log.PurgeOldFiles(Config.Current.General.LogRetentionDays);
+        Config.ConfigChanged += OnConfigChanged;
+
+        // 2) 监控
+        Monitor = new ResourceMonitorService(Config, Log);
+
+        // 3) 模块：发现 → 注册 → 初始化 → 启动
+        Modules = new ModuleManager(Log);
+        _shutdownCts = new CancellationTokenSource();
+
+        var pluginDir = PluginDirectory;
+        IReadOnlyList<DiscoveredModule> discovered;
+
+        if (Config.Current.General.EnablePlugins)
+        {
+            Log.Warn("App", "已启用插件加载：plugins 目录下的 DLL 将以本程序权限执行，请确保来源可信");
+            discovered = ModuleManager.DiscoverModules(pluginDir, Log);
+        }
+        else
+        {
+            // 默认不加载外部插件：便携目录常常可写，插件等同于任意代码执行
+            discovered = ModuleManager.DiscoverBuiltinModules(Log);
+
+            if (Directory.Exists(pluginDir))
+            {
+                Log.Warn("App", "检测到 plugins 目录，但插件加载默认关闭（General.EnablePlugins=false），已跳过");
+            }
+        }
+
+        foreach (var module in discovered)
+        {
+            Modules.Register(module);
+        }
+
+        var context = Modules.CreateContext(Config, Events, Monitor, _shutdownCts.Token);
+        await Modules.InitializeAllAsync(context, _shutdownCts.Token).ConfigureAwait(false);
+
+        if (Config.Current.General.StartMonitorOnLaunch) Monitor.Start();
+
+        await Modules.StartAllAsync(_shutdownCts.Token).ConfigureAwait(false);
+
+        IsInitialized = true;
+        Log.Info("App", $"启动完成：{Modules.Modules.Count} 个模块，配置路径 {Config.ConfigPath}");
+    }
+
+    public static void EnsureMonitorStarted() => Monitor?.Start();
+
+    /// <summary>在 UI 线程执行操作（后台线程回调刷新界面时必须使用）。</summary>
+    public static void RunOnUi(Action action)
+    {
+        var dispatcher = UiDispatcher;
+        if (dispatcher == null || dispatcher.HasThreadAccess)
+        {
+            action();
+            return;
+        }
+
+        dispatcher.TryEnqueue(() => action());
+    }
+
+    public static void Shutdown()
+    {
+        try { _shutdownCts?.Cancel(); } catch { /* 忽略 */ }
+
+        try
+        {
+            Modules?.StopAllAsync(CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("App", "停止模块失败", ex);
+        }
+
+        try { Monitor?.Dispose(); } catch { /* 忽略 */ }
+        Log.Info("App", "程序已退出");
+    }
+
+    private static void OnConfigChanged(object? sender, ConfigChangedEventArgs e)
+    {
+        Log.WriteToFile = e.Config.General.WriteLogToFile;
+        Log.Info("App", $"配置变更：{e.Reason}");
+
+        // 通知所有模块重载配置（失败由模块管理器内部记录）
+        _ = Modules?.ReloadAllConfigsAsync(e.Config, CancellationToken.None);
+    }
+}

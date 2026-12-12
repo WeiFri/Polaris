@@ -1,0 +1,252 @@
+<Page
+    x:Class="SmartPCManager.Views.AiPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:SmartPCManager.ViewModels">
+
+    <Grid Padding="24">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="16" MaxWidth="1400" HorizontalAlignment="Center">
+
+                <TextBlock Text="AI 诊断与修复" Style="{StaticResource PageTitleStyle}" />
+
+                <!-- 检测 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="检测" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="本地检测只用本机数据，不联网；AI 深度分析会把一份事实摘要发给大模型，摘要里不含文件路径、用户名与凭据。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Button Content="本地检测"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding DiagnoseCommand}" />
+                            <Button Content="AI 深度分析"
+                                    Command="{Binding AnalyzeCommand}" />
+                            <Button Content="取消"
+                                    Command="{Binding CancelCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Text="大模型未启用，「AI 深度分析」不可用；先到下面的「大模型配置」打开开关。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   Visibility="{Binding Enabled, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ProgressBar Minimum="0" Maximum="100"
+                                     Value="{Binding ProgressPercent}"
+                                     IsIndeterminate="{Binding IsIndeterminate}"
+                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding ProgressPercentText}"
+                                       Opacity="0.6"
+                                       Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+
+                        <TextBlock Text="{Binding ReportSummary}" TextWrapping="Wrap" Opacity="0.85" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 诊断结果 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="诊断结果" Style="{StaticResource SectionTitleStyle}" />
+
+                        <TextBlock Text="还没有检测结果。点上面的「本地检测」开始。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   Visibility="{Binding HasFindings, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListView ItemsSource="{Binding Findings}"
+                                  MaxHeight="360"
+                                  SelectionMode="None"
+                                  Visibility="{Binding HasFindings, Converter={StaticResource BoolToVisibility}}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Padding="0,8" ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Ellipse Width="10" Height="10"
+                                                 VerticalAlignment="Top" Margin="0,6,0,0"
+                                                 Fill="{Binding Severity, Converter={StaticResource SeverityToBrush}}" />
+
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding SeverityText}" FontSize="12"
+                                                           Opacity="0.75" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Source}" FontSize="12"
+                                                           Opacity="0.6" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Detail}" Opacity="0.85" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding ActionsText}" FontSize="12"
+                                                       Opacity="0.7" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
+                </Border>
+
+                <!-- 修复动作 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="修复动作" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="大模型只能从这张表里挑动作，不能生成任意命令；你没启用的清理项和已经做过的优化不会出现在这里。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <TextBlock Text="当前没有可用的修复动作。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   Visibility="{Binding HasActions, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListView ItemsSource="{Binding Actions}"
+                                  MaxHeight="360"
+                                  SelectionMode="None"
+                                  Visibility="{Binding HasActions, Converter={StaticResource BoolToVisibility}}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Padding="0,6" ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                                  VerticalAlignment="Center" MinWidth="0" />
+
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding RiskText}" FontSize="12"
+                                                           Opacity="0.75" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding AutoText}" FontSize="12"
+                                                           Opacity="0.6" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Description}" FontSize="13"
+                                                       Opacity="0.8" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Button Content="执行所选修复"
+                                    Command="{Binding FixSelectedCommand}" />
+                            <Button Content="一键修复已发现的问题"
+                                    Command="{Binding FixDetectedCommand}" />
+                            <TextBlock Text="{Binding SelectedCountText}"
+                                       VerticalAlignment="Center" Opacity="0.7" />
+                        </StackPanel>
+
+                        <TextBlock Text="「一键修复」只处理诊断里提到的动作：低风险直接执行，中高风险只帮你勾选，需点「执行所选修复」确认。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 模型配置 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="大模型配置" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="兼容 OpenAI 接口（/chat/completions）。API Key 用 Windows DPAPI 加密后存进本机 config.json，换一台机器无法解密。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <ToggleSwitch x:Name="EnabledSwitch"
+                                      Header="启用大模型分析（关闭时只有本地检测可用）"
+                                      IsOn="{Binding Enabled, Mode=TwoWay}" />
+
+                        <Grid ColumnSpacing="12" RowSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="160" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="接口地址（Base URL）" Opacity="0.8" />
+                                <TextBox x:Name="BaseUrlBox"
+                                         Text="{Binding BaseUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         PlaceholderText="https://api.openai.com/v1" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Text="模型名" Opacity="0.8" />
+                                <TextBox x:Name="ModelBox"
+                                         Text="{Binding Model, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         PlaceholderText="gpt-4o-mini" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Spacing="4">
+                                <TextBlock Text="超时（秒）" Opacity="0.8" />
+                                <NumberBox Value="{Binding TimeoutSeconds, Mode=TwoWay}"
+                                           Minimum="5" Maximum="300"
+                                           SpinButtonPlacementMode="Compact" />
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="{Binding MaskedKeyText}" Opacity="0.8" />
+                            <PasswordBox x:Name="ApiKeyBox"
+                                         PlaceholderText="留空表示不修改已保存的密钥"
+                                         PasswordChanged="ApiKeyBox_PasswordChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="修复执行策略" Opacity="0.8" />
+                            <ComboBox ItemsSource="{Binding FixPolicyOptions}"
+                                      DisplayMemberPath="Display"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding FixPolicy, Mode=TwoWay}"
+                                      HorizontalAlignment="Left" MinWidth="380" />
+                        </StackPanel>
+
+                        <CheckBox Content="把占用内存最高的进程名发给模型（关闭后只发数量与体积）"
+                                  IsChecked="{Binding IncludeProcessNames, Mode=TwoWay}" />
+                        <CheckBox Content="诊断时统计垃圾文件体积（会增加一次磁盘扫描）"
+                                  IsChecked="{Binding IncludeJunkScan, Mode=TwoWay}" />
+                        <CheckBox Content="允许明文 HTTP（仅建议自建服务端时开启）"
+                                  IsChecked="{Binding AllowInsecure, Mode=TwoWay}" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Button Content="保存设置"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding SaveSettingsCommand}" />
+                            <Button Content="测试连接"
+                                    Command="{Binding TestConnectionCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 日志 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="操作日志" Style="{StaticResource SectionTitleStyle}" />
+                            <Button Content="清空" Command="{Binding ClearLogsCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Text="暂无记录。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListView ItemsSource="{Binding Logs}"
+                                  MaxHeight="220"
+                                  SelectionMode="None"
+                                  Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="12"
+                                               TextWrapping="Wrap" Padding="0,3" />
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

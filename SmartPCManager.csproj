@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Polaris —— WinUI 3 便携版（Unpackaged / 自包含 / 单文件）
+    构建要求：.NET 8 SDK + Windows 10 SDK(10.0.19041) + Windows App SDK 1.6+
+    详细发布步骤见 docs/部署与发布说明.md
+
+    注意：AssemblyName 改成了 Polaris，但 RootNamespace 仍是 SmartPCManager。
+    命名空间是代码内部的组织方式，改名要动 60+ 源文件且会连带影响插件契约，
+    收益远小于风险，所以刻意保持不变。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>SmartPCManager</RootNamespace>
+    <AssemblyName>Polaris</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Polaris.ico</ApplicationIcon>
+    <Platforms>x86;x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Version>1.4.0</Version>
+    <Product>Polaris</Product>
+    <Company>微周WeiChow · MiniMax</Company>
+
+    <!-- WinUI 3 / 非打包（免安装） -->
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <EnableMsixTooling>true</EnableMsixTooling>
+
+    <!-- 自包含：目标机器无需预装 .NET 与 Windows App SDK 运行时 -->
+    <SelfContained>true</SelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+
+    <!-- 单文件 EXE：原生 DLL 打包进 EXE，运行时解压到 %TEMP%\.net -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+
+    <!-- WinUI 3 不支持裁剪；ReadyToRun 可按需开启（体积变大、启动更快） -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WinUI 3 框架：可替换为更新的 1.6+/1.7+ 稳定版 -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250228001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
+    <!-- 服务启停（封装 Win32 SCManager，属于系统 API 封装层的一部分） -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+  </ItemGroup>
+
+  <!-- 插件目录：随 EXE 同级分发，运行时自动扫描 -->
+  <ItemGroup>
+    <None Include="plugins\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 图标资源：Polaris.ico 给 EXE 资源与窗口标题栏用，Polaris.png 给「关于」页展示用 -->
+  <ItemGroup>
+    <None Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- docs 下的插件示例只是文档代码，不能编进主程序：
+       否则它会被 ModuleManager 当成"内置模块"自动加载，绕过 General.EnablePlugins 开关 -->
+  <ItemGroup>
+    <Compile Remove="docs\**\*.cs" />
+    <None Include="docs\**\*.cs" />
+  </ItemGroup>
+
+</Project>
