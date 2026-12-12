@@ -128,7 +128,7 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 核心逻辑（不依赖 WinUI 的部分）有 xunit 单元测试，位于 `tests/Polaris.CoreTests/`：
 
 ```powershell
-$env:DOTNET_ROOT = "C:\Users\Liu\.dotnet"
+$env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 
 # 1. 宿主（测试引用的是它的编译产物 bin\Release\...\win-x64\Polaris.dll）
 & "$env:DOTNET_ROOT\dotnet.exe" build SmartPCManager.csproj -c Release

@@ -13,7 +13,7 @@
 在仓库根目录（`SmartPCManager\`）执行：
 
 ```powershell
-$env:DOTNET_ROOT = "C:\Users\Liu\.dotnet"
+$env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 
 # 1. 宿主（测试引用的就是它的编译产物）
 & "$env:DOTNET_ROOT\dotnet.exe" build SmartPCManager.csproj -c Release
