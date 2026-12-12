@@ -199,7 +199,7 @@ public sealed class AiViewModel : ObservableObject, IDisposable
 
     public AiViewModel()
     {
-        SaveSettingsCommand = new RelayCommand(SaveSettings, () => !IsBusy);
+        SaveSettingsCommand = new RelayCommand(() => SaveSettings(), () => !IsBusy);
         TestConnectionCommand = new RelayCommand(async () => await TestConnectionAsync(), () => !IsBusy);
         DiagnoseCommand = new RelayCommand(async () => await DiagnoseAsync(), () => !IsBusy);
         AnalyzeCommand = new RelayCommand(async () => await AnalyzeAsync(), () => !IsBusy && Enabled);
@@ -257,32 +257,47 @@ public sealed class AiViewModel : ObservableObject, IDisposable
             : string.IsNullOrEmpty(stored) ? "未配置" : "已保存但无法在本机解密，请重新填写";
     }
 
-    private void SaveSettings()
+    /// <summary>
+    /// 保存设置，返回是否成功。
+    /// DPAPI 加密或写配置失败时只提示原因、不抛异常：否则保存按钮会直接让程序崩掉，
+    /// 用户输入的密钥也会丢。这里保留输入内容，方便用户重试。
+    /// </summary>
+    private bool SaveSettings()
     {
         var config = AppServices.Config;
         if (config == null)
         {
             StatusMessage = "配置管理器未就绪";
-            return;
+            return false;
         }
 
-        var edited = config.CloneCurrent();
-        edited.Ai.Enabled = Enabled;
-        edited.Ai.BaseUrl = BaseUrl?.Trim() ?? string.Empty;
-        edited.Ai.Model = Model?.Trim() ?? string.Empty;
-        edited.Ai.TimeoutSeconds = (int)Math.Clamp(TimeoutSeconds, 5, 300);
-        edited.Ai.FixPolicy = FixPolicy;
-        edited.Ai.IncludeProcessNames = IncludeProcessNames;
-        edited.Ai.IncludeJunkScan = IncludeJunkScan;
-        edited.Ai.AllowInsecureTransport = AllowInsecure;
-
-        // 只有重新输入了密钥才覆盖；留空表示保留已保存的密钥
-        if (!string.IsNullOrWhiteSpace(ApiKeyInput))
+        try
         {
-            edited.Ai.ApiKeyProtected = SecretProtector.Protect(ApiKeyInput.Trim());
-        }
+            var edited = config.CloneCurrent();
+            edited.Ai.Enabled = Enabled;
+            edited.Ai.BaseUrl = BaseUrl?.Trim() ?? string.Empty;
+            edited.Ai.Model = Model?.Trim() ?? string.Empty;
+            edited.Ai.TimeoutSeconds = (int)Math.Clamp(TimeoutSeconds, 5, 300);
+            edited.Ai.FixPolicy = FixPolicy;
+            edited.Ai.IncludeProcessNames = IncludeProcessNames;
+            edited.Ai.IncludeJunkScan = IncludeJunkScan;
+            edited.Ai.AllowInsecureTransport = AllowInsecure;
 
-        config.Replace(edited, "AI 设置已保存");
+            // 只有重新输入了密钥才覆盖；留空表示保留已保存的密钥
+            if (!string.IsNullOrWhiteSpace(ApiKeyInput))
+            {
+                edited.Ai.ApiKeyProtected = SecretProtector.Protect(ApiKeyInput.Trim());
+            }
+
+            config.Replace(edited, "AI 设置已保存");
+        }
+        catch (Exception ex)
+        {
+            AppServices.Log.Error("AI", "保存 AI 设置失败", ex);
+            StatusMessage = $"保存失败：{ex.Message}";
+            AddLog($"保存失败：{ex.Message}");
+            return false;
+        }
 
         ApiKeyInput = string.Empty;
         RefreshMaskedKey();
@@ -292,6 +307,7 @@ public sealed class AiViewModel : ObservableObject, IDisposable
 
         // 策略或清理项变化会影响可用动作表，重新拉一次
         _ = RefreshActionsAsync();
+        return true;
     }
 
     // ---------------- 诊断 ----------------
@@ -320,6 +336,11 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         {
             StatusMessage = "操作已取消";
         }
+        catch (Exception ex)
+        {
+            StatusMessage = $"诊断失败：{ex.Message}";
+            AddLog($"诊断失败：{ex.Message}");
+        }
         finally
         {
             EndOperation();
@@ -330,8 +351,8 @@ public sealed class AiViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Modules == null) return;
 
-        // 先落盘设置，避免"改了地址没保存就点分析"
-        SaveSettings();
+        // 先落盘设置，避免"改了地址没保存就点分析"；保存失败就不再发起请求
+        if (!SaveSettings()) return;
 
         BeginOperation("正在诊断并请求大模型…", indeterminate: true);
 
@@ -352,6 +373,11 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException)
         {
             StatusMessage = "操作已取消";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"分析失败：{ex.Message}";
+            AddLog($"分析失败：{ex.Message}");
         }
         finally
         {
@@ -494,6 +520,11 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         {
             StatusMessage = "操作已取消";
         }
+        catch (Exception ex)
+        {
+            StatusMessage = $"修复失败：{ex.Message}";
+            AddLog($"修复失败：{ex.Message}");
+        }
         finally
         {
             EndOperation();
@@ -508,51 +539,59 @@ public sealed class AiViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Modules == null) return;
 
-        var result = await AppServices.Modules
-            .DispatchAsync("ai", "list-actions", null, CancellationToken.None)
-            .ConfigureAwait(true);
-
-        if (result.Data is not IReadOnlyList<RepairAction> actions) return;
-
-        var policy = AppServices.Config?.Current.Ai.FixPolicy ?? "auto-low";
-
-        AppServices.RunOnUi(() =>
+        try
         {
-            var previous = Actions.Where(a => a.IsChecked).Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var result = await AppServices.Modules
+                .DispatchAsync("ai", "list-actions", null, CancellationToken.None)
+                .ConfigureAwait(true);
 
-            Actions.Clear();
-            foreach (var action in actions)
+            if (result.Data is not IReadOnlyList<RepairAction> actions) return;
+
+            var policy = AppServices.Config?.Current.Ai.FixPolicy ?? "auto-low";
+
+            AppServices.RunOnUi(() =>
             {
-                var item = new ActionItem
-                {
-                    Id = action.Id,
-                    Title = action.Title,
-                    Description = action.Description,
-                    Risk = action.Risk,
-                    RequiresAdmin = action.RequiresAdmin,
-                    IsAutoAllowed = action.IsAutoAllowed(policy),
-                    IsChecked = previous.Contains(action.Id)
-                };
+                var previous = Actions.Where(a => a.IsChecked).Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-                item.IsCheckedChanged += (_, _) =>
+                Actions.Clear();
+                foreach (var action in actions)
                 {
-                    OnPropertyChanged(nameof(SelectedCountText));
-                    FixSelectedCommand.RaiseCanExecuteChanged();
-                };
-                Actions.Add(item);
-            }
+                    var item = new ActionItem
+                    {
+                        Id = action.Id,
+                        Title = action.Title,
+                        Description = action.Description,
+                        Risk = action.Risk,
+                        RequiresAdmin = action.RequiresAdmin,
+                        IsAutoAllowed = action.IsAutoAllowed(policy),
+                        IsChecked = previous.Contains(action.Id)
+                    };
 
-            OnPropertyChanged(nameof(SelectedCountText));
-            OnPropertyChanged(nameof(HasActions));
-            FixSelectedCommand.RaiseCanExecuteChanged();
-        });
+                    item.IsCheckedChanged += (_, _) =>
+                    {
+                        OnPropertyChanged(nameof(SelectedCountText));
+                        FixSelectedCommand.RaiseCanExecuteChanged();
+                    };
+                    Actions.Add(item);
+                }
+
+                OnPropertyChanged(nameof(SelectedCountText));
+                OnPropertyChanged(nameof(HasActions));
+                FixSelectedCommand.RaiseCanExecuteChanged();
+            });
+        }
+        catch (Exception ex)
+        {
+            // 动作表刷新失败不影响其他功能，只记日志
+            AppServices.Log.Warn("AI", $"读取可用修复动作失败：{ex.Message}");
+        }
     }
 
     private async Task TestConnectionAsync()
     {
         if (AppServices.Modules == null) return;
 
-        SaveSettings();
+        if (!SaveSettings()) return;
         BeginOperation("正在测试连通性…", indeterminate: true);
 
         try
@@ -567,6 +606,11 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException)
         {
             StatusMessage = "操作已取消";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"连通性测试失败：{ex.Message}";
+            AddLog($"连通性测试失败：{ex.Message}");
         }
         finally
         {

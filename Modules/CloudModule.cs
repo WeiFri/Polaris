@@ -35,6 +35,9 @@ public sealed class CloudModule : ModuleBase
     private readonly Queue<DateTime> _recentCommands = new();
     private const int MaxCommandsPerMinute = 30;
 
+    /// <summary>串行化"配置变更 → 重连"。</summary>
+    private readonly SemaphoreSlim _reloadLock = new(1, 1);
+
     private CloudClient? _client;
     private DateTime _lastStatusPush = DateTime.MinValue;
     private string _appliedServerUrl = string.Empty;
@@ -97,22 +100,39 @@ public sealed class CloudModule : ModuleBase
     protected override async Task OnReloadConfigAsync(AppConfig config, CancellationToken ct)
     {
         if (_client == null) return;
-        var cloud = config.Cloud;
 
-        var changed = cloud.Enabled != _appliedEnabled
-                      || !string.Equals(cloud.ServerUrl, _appliedServerUrl, StringComparison.OrdinalIgnoreCase)
-                      || !string.Equals(cloud.Mode, _appliedMode, StringComparison.OrdinalIgnoreCase);
+        // 连续保存时（例如先改地址、再改回来）两个重连流程会互相踩，这里串行化
+        await _reloadLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var cloud = config.Cloud;
 
-        if (!changed) return;
+            var changed = cloud.Enabled != _appliedEnabled
+                          || !string.Equals(cloud.ServerUrl, _appliedServerUrl, StringComparison.OrdinalIgnoreCase)
+                          || !string.Equals(cloud.Mode, _appliedMode, StringComparison.OrdinalIgnoreCase);
 
-        _appliedEnabled = cloud.Enabled;
-        _appliedServerUrl = cloud.ServerUrl;
-        _appliedMode = cloud.Mode;
+            if (!changed) return;
 
-        // 延迟一小段时间，保证正在回传的指令结果先发出
-        await Task.Delay(500, ct).ConfigureAwait(false);
-        await _client.StopAsync().ConfigureAwait(false);
-        if (cloud.Enabled) await _client.StartAsync().ConfigureAwait(false);
+            _appliedEnabled = cloud.Enabled;
+            _appliedServerUrl = cloud.ServerUrl;
+            _appliedMode = cloud.Mode;
+
+            // 延迟一小段时间，保证正在回传的指令结果先发出
+            await Task.Delay(500, ct).ConfigureAwait(false);
+
+            // 等待期间配置可能又被保存了一次：以最新配置为准
+            var latest = Context.Config.Cloud;
+            _appliedEnabled = latest.Enabled;
+            _appliedServerUrl = latest.ServerUrl;
+            _appliedMode = latest.Mode;
+
+            await _client.StopAsync().ConfigureAwait(false);
+            if (latest.Enabled) await _client.StartAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _reloadLock.Release();
+        }
     }
 
     protected override async Task<CommandResult> OnExecuteAsync(string command, JsonElement? args, CancellationToken ct)

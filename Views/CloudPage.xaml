@@ -17,17 +17,21 @@
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Ellipse x:Name="StateDot" Width="10" Height="10" VerticalAlignment="Center" Fill="Gray" />
-                            <TextBlock Text="{Binding StateText}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding StateText}" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="CloudStateText" />
                             <TextBlock Text="设备标识：" Opacity="0.7" Margin="24,0,0,0" VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding DeviceId}" FontFamily="Consolas" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DeviceId}" FontFamily="Consolas" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="CloudDeviceId" />
                         </StackPanel>
 
                         <TextBox Header="云端服务地址（支持 http/https/ws/wss）"
-                                 Text="{Binding ServerUrl, Mode=TwoWay}"
+                                 AutomationProperties.AutomationId="CloudServerUrlBox"
+                                 Text="{Binding ServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                  PlaceholderText="https://cloud.example.com" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <ComboBox Header="通信模式" Width="260"
+                                      AutomationProperties.AutomationId="CloudModeBox"
                                       ItemsSource="{Binding Modes}"
                                       DisplayMemberPath="Display"
                                       SelectedValuePath="Value"
@@ -39,8 +43,11 @@
                                              PlaceholderText="留空表示不修改已保存的密钥"
                                              PasswordChanged="ApiKeyBox_PasswordChanged" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="{Binding MaskedKeyText}" Opacity="0.8" VerticalAlignment="Center" />
-                                    <Button Content="清除密钥" Command="{Binding ClearKeyCommand}" IsEnabled="{Binding HasStoredKey}" />
+                                    <TextBlock Text="{Binding MaskedKeyText}" Opacity="0.8" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="CloudMaskedKey" />
+                                    <Button Content="清除密钥"
+                                            AutomationProperties.AutomationId="CloudClearKeyButton"
+                                            Command="{Binding ClearKeyCommand}" IsEnabled="{Binding HasStoredKey}" />
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
@@ -50,14 +57,22 @@
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <Button Content="保存配置"
+                                    AutomationProperties.AutomationId="CloudSaveButton"
                                     Style="{StaticResource AccentButtonStyle}"
                                     Command="{Binding SaveCommand}" />
-                            <Button Content="连接" Command="{Binding ConnectCommand}" />
-                            <Button Content="断开" Command="{Binding DisconnectCommand}" />
-                            <Button Content="立即上报状态" Command="{Binding SendStatusCommand}" />
+                            <Button Content="连接"
+                                    AutomationProperties.AutomationId="CloudConnectButton"
+                                    Command="{Binding ConnectCommand}" />
+                            <Button Content="断开"
+                                    AutomationProperties.AutomationId="CloudDisconnectButton"
+                                    Command="{Binding DisconnectCommand}" />
+                            <Button Content="立即上报状态"
+                                    AutomationProperties.AutomationId="CloudSendStatusButton"
+                                    Command="{Binding SendStatusCommand}" />
                         </StackPanel>
 
-                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="CloudStatusText" />
                         <TextBlock Text="服务地址可自定义，断线后会自动重连；通信协议见随程序附带的《云端通信协议》文档。"
                                    Style="{StaticResource MutedTextStyle}" />
                     </StackPanel>
@@ -103,6 +118,7 @@
                         </Grid>
 
                         <ListView ItemsSource="{Binding RemoteLogs}"
+                                  AutomationProperties.AutomationId="CloudRemoteLogList"
                                   MaxHeight="320"
                                   Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}">
                             <ListView.ItemTemplate>

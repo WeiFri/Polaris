@@ -67,6 +67,10 @@ public sealed class CloudClient : IAsyncDisposable
     private bool _insecureWarned;
     private bool _apiKeyWarned;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+
+    /// <summary>串行化 Start/Stop：配置保存、界面按钮、退出流程可能同时调用，不能互相踩。</summary>
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+
     private readonly string _deviceId;
 
     private CancellationTokenSource? _cts;
@@ -92,50 +96,70 @@ public sealed class CloudClient : IAsyncDisposable
 
     // ---------------- 生命周期 ----------------
 
-    public Task StartAsync()
+    public async Task StartAsync()
     {
-        if (IsRunning) return Task.CompletedTask;
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (IsRunning) return;
 
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        var mode = _config.Current.Cloud.Mode;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            var mode = _config.Current.Cloud.Mode;
 
-        _log.Info("Cloud", $"启动云端连接（模式：{mode}，设备：{_deviceId}）");
-        _worker = Task.Run(
-            () => mode == "polling" ? RunPollingLoopAsync(token) : RunWebSocketLoopAsync(token),
-            token);
-
-        return Task.CompletedTask;
+            _log.Info("Cloud", $"启动云端连接（模式：{mode}，设备：{_deviceId}）");
+            _worker = Task.Run(
+                () => mode == "polling" ? RunPollingLoopAsync(token) : RunWebSocketLoopAsync(token),
+                token);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async Task StopAsync()
     {
-        if (_cts == null) return;
-
-        try { _cts.Cancel(); } catch { /* 忽略 */ }
-
-        if (_ws is { State: WebSocketState.Open })
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            try
+            if (_cts == null) return;
+
+            try { _cts.Cancel(); } catch { /* 忽略 */ }
+
+            if (_ws is { State: WebSocketState.Open })
             {
-                await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "client shutdown", CancellationToken.None)
-                    .ConfigureAwait(false);
+                // 关闭握手最多等 2 秒：服务端不应答（或接收循环已经中止了连接）时，
+                // 不能让"保存配置""退出程序"这些调用方一直挂在这里。
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try
+                {
+                    await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "client shutdown", closeCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch { /* 超时或连接已中止都无所谓，下面统一 Abort */ }
             }
-            catch { /* 忽略 */ }
-        }
 
-        if (_worker != null)
+            if (_worker != null)
+            {
+                try { await _worker.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); } catch { /* 忽略 */ }
+            }
+
+            // 兜底：无论关闭握手结果如何都把底层连接彻底断掉，避免半开连接一直占着套接字
+            try { _ws?.Abort(); } catch { /* 忽略 */ }
+
+            _cts.Dispose();
+            _cts = null;
+            _worker = null;
+            _ws?.Dispose();
+            _ws = null;
+            SetState(CloudConnectionState.Disconnected);
+            _log.Info("Cloud", "云端连接已停止");
+        }
+        finally
         {
-            try { await _worker.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); } catch { /* 忽略 */ }
+            _lifecycleLock.Release();
         }
-
-        _cts.Dispose();
-        _cts = null;
-        _worker = null;
-        _ws?.Dispose();
-        _ws = null;
-        SetState(CloudConnectionState.Disconnected);
-        _log.Info("Cloud", "云端连接已停止");
     }
 
     // ---------------- WebSocket 模式 ----------------
@@ -197,22 +221,30 @@ public sealed class CloudClient : IAsyncDisposable
             os = Environment.OSVersion.VersionString
         }), ct).ConfigureAwait(false);
 
-        // 心跳协程
+        // 心跳协程：用独立的取消源，接收循环退出时能立刻停掉它
+        using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var heartbeat = Task.Run(async () =>
         {
-            while (!ct.IsCancellationRequested && _ws is { State: WebSocketState.Open })
+            try
             {
-                try
+                while (!ct.IsCancellationRequested && _ws is { State: WebSocketState.Open })
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, _config.Current.Cloud.HeartbeatSeconds)), ct)
-                        .ConfigureAwait(false);
-                    await SendEnvelopeAsync(new Envelope("ping", NewId(), Now(), _deviceId, null), ct)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, _config.Current.Cloud.HeartbeatSeconds)), heartbeatCts.Token)
+                            .ConfigureAwait(false);
+                        await SendEnvelopeAsync(new Envelope("ping", NewId(), Now(), _deviceId, null), heartbeatCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch { /* 心跳失败由接收循环处理 */ }
                 }
-                catch (OperationCanceledException) { break; }
-                catch { /* 心跳失败由接收循环处理 */ }
             }
-        }, ct);
+            catch
+            {
+                // 心跳协程里的任何意外都不能把主循环带崩
+            }
+        }, heartbeatCts.Token);
 
         var buffer = new byte[8192];
         var stream = new System.IO.MemoryStream();
@@ -247,7 +279,15 @@ public sealed class CloudClient : IAsyncDisposable
         finally
         {
             stream.Dispose();
+
+            // 接收循环无论正常还是异常退出，都要先停掉心跳再回收。
+            // 否则异常路径下（例如服务端发来超过 1 MB 的消息）连接仍然是 Open，
+            // 心跳协程会一直发 ping，主循环永远卡在 await heartbeat 上走不到重连。
+            heartbeatCts.Cancel();
             try { await heartbeat.ConfigureAwait(false); } catch { /* 忽略 */ }
+
+            // 异常退出时主动中止底层连接，避免半开连接一直占着套接字
+            try { _ws?.Abort(); } catch { /* 忽略 */ }
         }
     }
 
@@ -624,7 +664,10 @@ public sealed class CloudClient : IAsyncDisposable
     private static bool IsLoopbackHost(string host)
     {
         if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
-        return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
+
+        // Uri.Host 对 IPv6 字面量会带方括号（[::1]），IPAddress.TryParse 不接受方括号
+        var bare = host.Length > 1 && host[0] == '[' && host[^1] == ']' ? host[1..^1] : host;
+        return IPAddress.TryParse(bare, out var ip) && IPAddress.IsLoopback(ip);
     }
 
     private void SetState(CloudConnectionState state)
@@ -646,6 +689,7 @@ public sealed class CloudClient : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         _http.Dispose();
         _sendLock.Dispose();
+        _lifecycleLock.Dispose();
     }
 
     /// <summary>统一 JSON 信封：{ type, id, ts, deviceId, payload }</summary>

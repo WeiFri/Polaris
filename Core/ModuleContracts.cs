@@ -9,6 +9,22 @@ using SmartPCManager.Services;
 
 namespace SmartPCManager.Core;
 
+/// <summary>
+/// 同步进度上报：回调在调用线程上立刻执行。
+///
+/// 模块内部统一用它而不是 <see cref="Progress{T}"/>：后者会把回调投递到线程池或同步上下文，
+/// 顺序不保证，会出现"操作已经结束、迟到的进度才到"并把界面上的最终结果文案覆盖掉的问题。
+/// 事件总线会吞掉订阅方异常，所以同步上报不会把模块带崩。
+/// </summary>
+public sealed class InlineProgress<T> : IProgress<T>
+{
+    private readonly Action<T> _handler;
+
+    public InlineProgress(Action<T> handler) => _handler = handler;
+
+    public void Report(T value) => _handler(value);
+}
+
 /// <summary>模块生命周期状态。</summary>
 public enum ModuleState
 {

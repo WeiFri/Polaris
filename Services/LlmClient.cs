@@ -75,7 +75,10 @@ public sealed class LlmClient : IDisposable
     private static bool IsLoopback(string host)
     {
         if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
-        return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
+
+        // Uri.Host 对 IPv6 字面量会带方括号（[::1]），IPAddress.TryParse 不接受方括号
+        var bare = host.Length > 1 && host[0] == '[' && host[^1] == ']' ? host[1..^1] : host;
+        return IPAddress.TryParse(bare, out var ip) && IPAddress.IsLoopback(ip);
     }
 
     /// <summary>发起一次对话请求，返回模型输出的文本。</summary>
@@ -163,6 +166,13 @@ public sealed class LlmClient : IDisposable
         {
             var root = doc.RootElement;
 
+            // 顶层不是对象（例如数组、字符串、null）时后面所有 TryGetProperty 都会抛
+            // InvalidOperationException，这里统一转成可读的业务异常。
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new LlmException("接口返回的 JSON 不是对象（可能是地址填错，请求到了别的接口）");
+            }
+
             if (!root.TryGetProperty("choices", out var choices)
                 || choices.ValueKind != JsonValueKind.Array
                 || choices.GetArrayLength() == 0)
@@ -175,7 +185,8 @@ public sealed class LlmClient : IDisposable
 
             if (first.TryGetProperty("message", out var message)
                 && message.ValueKind == JsonValueKind.Object
-                && message.TryGetProperty("content", out var contentElement))
+                && message.TryGetProperty("content", out var contentElement)
+                && contentElement.ValueKind == JsonValueKind.String)
             {
                 content = contentElement.GetString();
             }

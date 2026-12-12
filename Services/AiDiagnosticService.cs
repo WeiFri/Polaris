@@ -226,7 +226,7 @@ public sealed class AiDiagnosticService
             progress?.Report("正在统计垃圾文件体积…");
             try
             {
-                var scanProgress = new Progress<ProgressReport>(r => progress?.Report(r.Message));
+                var scanProgress = new InlineProgress<ProgressReport>(r => progress?.Report(r.Message));
                 var scan = await _cleaner.ScanAsync(config, scanProgress, ct).ConfigureAwait(false);
                 junkMb = scan.TotalMb;
                 junkFiles = scan.TotalFiles;
@@ -285,12 +285,28 @@ public sealed class AiDiagnosticService
 
         progress?.Report("正在请求大模型…");
 
-        var reply = await client.ChatAsync(
-            config.Ai,
-            apiKey,
-            BuildSystemPrompt(),
-            BuildUserPrompt(report, available, config),
-            ct).ConfigureAwait(false);
+        LlmReply reply;
+        try
+        {
+            reply = await client.ChatAsync(
+                config.Ai,
+                apiKey,
+                BuildSystemPrompt(),
+                BuildUserPrompt(report, available, config),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户取消或超时取消一律交给上层统一处理
+            throw;
+        }
+        catch (LlmException ex)
+        {
+            // 请求阶段失败（地址、鉴权、超时、返回格式）时保留本地诊断结果：
+            // 界面仍然能看到本地结论，只是没有模型补充
+            _log.Warn("AI", $"大模型请求失败：{ex.Message}");
+            return report with { AiError = ex.Message };
+        }
 
         progress?.Report("正在校验模型输出…");
 

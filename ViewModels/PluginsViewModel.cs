@@ -155,7 +155,9 @@ public sealed class PluginsViewModel : ObservableObject
                 string commands;
                 try
                 {
-                    commands = string.Join("、", module.GetCommands().Select(c => c.Name));
+                    // 显示"人能看懂的说明（命令名）"，而不是只有内部命令 Id
+                    commands = string.Join("、", module.GetCommands().Select(c =>
+                        string.IsNullOrWhiteSpace(c.Description) ? c.Name : $"{c.Description}（{c.Name}）"));
                 }
                 catch (Exception ex)
                 {

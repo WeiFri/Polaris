@@ -99,7 +99,7 @@
                                    TextWrapping="Wrap" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
-                            <TextBox Header="任务名称" Text="{Binding TaskName, Mode=TwoWay}" Width="200" />
+                            <TextBox Header="任务名称" Text="{Binding TaskName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="200" />
                             <ComboBox Header="动作" Width="140"
                                       ItemsSource="{Binding ActionOptions}"
                                       DisplayMemberPath="Display"
@@ -121,11 +121,11 @@
                                        Width="240"
                                        Visibility="{Binding IsCountdownMode, Converter={StaticResource BoolToVisibility}}" />
                             <TextBox Header="每天执行时间（HH:mm）"
-                                     Text="{Binding DailyTime, Mode=TwoWay}"
+                                     Text="{Binding DailyTime, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                      Width="180"
                                      Visibility="{Binding IsDailyMode, Converter={StaticResource BoolToVisibility}}" />
                             <TextBox Header="指定时间（yyyy-MM-dd HH:mm）"
-                                     Text="{Binding OnceAtText, Mode=TwoWay}"
+                                     Text="{Binding OnceAtText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                      Width="260"
                                      Visibility="{Binding IsOnceMode, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>

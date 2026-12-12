@@ -297,7 +297,7 @@ public sealed class OptimizationModule : ModuleBase
     /// <summary>把子任务的 0~100 进度映射到总体区间，避免进度条来回跳。</summary>
     private static IProgress<ProgressReport> MapProgress(
         IProgress<ProgressReport> target, string operation, double from, double to)
-        => new Progress<ProgressReport>(r =>
+        => new InlineProgress<ProgressReport>(r =>
             target.Report(new ProgressReport(r.ModuleId, operation, from + r.Percent * (to - from) / 100.0, r.Message)
             {
                 IsCompleted = r.IsCompleted,
@@ -314,7 +314,7 @@ public sealed class OptimizationModule : ModuleBase
 
         try
         {
-            var progress = new Progress<ProgressReport>(r => Context.Events.Publish(r));
+            var progress = new InlineProgress<ProgressReport>(r => Context.Events.Publish(r));
             Report(operation, 0, "开始执行");
             var result = await body(progress, ct).ConfigureAwait(false);
             Report(operation, 100, result.Message, completed: true);

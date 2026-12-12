@@ -229,7 +229,7 @@ public sealed class AiModule : ModuleBase
 
         try
         {
-            var progress = new Progress<string>(message => Report(operation, 50, message));
+            var progress = new InlineProgress<string>(message => Report(operation, 50, message));
             Report(operation, 0, "开始执行");
 
             var result = await body(progress, ct).ConfigureAwait(false);

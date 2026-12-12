@@ -41,7 +41,7 @@
                         <TextBlock Text="新增规则" Style="{StaticResource SectionTitleStyle}" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
-                            <TextBox Header="规则名称（可选）" Text="{Binding Name, Mode=TwoWay}" Width="220" />
+                            <TextBox Header="规则名称（可选）" Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="220" />
                             <ComboBox Header="限制对象" Width="140"
                                       ItemsSource="{Binding TargetTypes}"
                                       SelectedIndex="{Binding TargetTypeIndex, Mode=TwoWay}" />
@@ -51,7 +51,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="12"
                                     Visibility="{Binding IsProcessTarget, Converter={StaticResource BoolToVisibility}}">
                             <TextBox Header="进程名（如 chrome，可带 .exe 或完整路径）"
-                                     Text="{Binding ProcessName, Mode=TwoWay}" Width="320" />
+                                     Text="{Binding ProcessName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
                             <NumberBox Header="CPU 上限 %（0=不限制）"
                                        Value="{Binding CpuLimit, Mode=TwoWay}"
                                        Minimum="0" Maximum="100"
@@ -67,7 +67,7 @@
                         <!-- 网站规则字段 -->
                         <StackPanel Orientation="Horizontal" Spacing="12"
                                     Visibility="{Binding IsWebsiteTarget, Converter={StaticResource BoolToVisibility}}">
-                            <TextBox Header="域名（如 example.com）" Text="{Binding Domain, Mode=TwoWay}" Width="320" />
+                            <TextBox Header="域名（如 example.com）" Text="{Binding Domain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
                             <Button Content="解析域名" Command="{Binding ResolveDomainCommand}" VerticalAlignment="Bottom" />
                             <TextBlock Text="{Binding ResolvedIpsText}" VerticalAlignment="Center"
                                        Opacity="0.7" TextWrapping="Wrap" MaxWidth="480" />
