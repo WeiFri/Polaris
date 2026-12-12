@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using SmartPCManager.Core;
 using SmartPCManager.Native;
 using SmartPCManager.Services;
 using SmartPCManager.Views;
@@ -138,7 +139,7 @@ public sealed partial class MainWindow : Window
     /// <summary>图标文件路径；不存在时返回 null。</summary>
     private static string? GetIconPath()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Polaris.ico");
+        var path = Path.Combine(AppPaths.BaseDirectory, "Assets", "Polaris.ico");
         return File.Exists(path) ? path : null;
     }
 

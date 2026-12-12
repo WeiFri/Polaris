@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SmartPCManager.Core;
 using SmartPCManager.Native;
 
 namespace SmartPCManager.Config;
@@ -60,7 +61,7 @@ public sealed class ConfigManager
 
     public ConfigManager(string? configPath = null)
     {
-        ConfigPath = configPath ?? Path.Combine(AppContext.BaseDirectory, "config.json");
+        ConfigPath = configPath ?? Path.Combine(AppPaths.BaseDirectory, "config.json");
 
         var dir = Path.GetDirectoryName(ConfigPath)!;
         Directory.CreateDirectory(dir);

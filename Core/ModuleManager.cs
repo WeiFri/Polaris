@@ -248,7 +248,7 @@ public sealed class ModuleManager : IAsyncDisposable
             Log = _log,
             Monitor = monitor,
             AppShutdownToken = appShutdownToken,
-            BaseDirectory = AppContext.BaseDirectory
+            BaseDirectory = AppPaths.BaseDirectory
         };
 
         context.Dispatch = DispatchAsync;
@@ -393,7 +393,7 @@ public sealed class ModuleManager : IAsyncDisposable
 
         public PluginLoadContext(string pluginPath) : base(isCollectible: true)
         {
-            _pluginDirectory = Path.GetDirectoryName(pluginPath) ?? AppContext.BaseDirectory;
+            _pluginDirectory = Path.GetDirectoryName(pluginPath) ?? AppPaths.BaseDirectory;
 
             // 插件目录里只有 DLL、没有 .deps.json 时，AssemblyDependencyResolver 会在构造阶段
             // 直接抛异常（Hostpolicy must be initialized…）。这里吞掉异常，退化为按文件名探测，

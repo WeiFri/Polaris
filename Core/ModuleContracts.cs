@@ -79,7 +79,7 @@ public sealed class ModuleContext
     public IEventBus Events { get; init; } = null!;
     public ILogSink Log { get; init; } = null!;
     public ResourceMonitorService Monitor { get; init; } = null!;
-    public string BaseDirectory { get; init; } = AppContext.BaseDirectory;
+    public string BaseDirectory { get; init; } = AppPaths.BaseDirectory;
     public CancellationToken AppShutdownToken { get; init; }
 
     /// <summary>跨模块命令调度（由 ModuleManager 绑定），避免模块之间直接互相引用。</summary>

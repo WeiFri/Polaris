@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using SmartPCManager.Config;
+using SmartPCManager.Core;
 using SmartPCManager.Native;
 
 namespace SmartPCManager.Services;
@@ -27,7 +28,7 @@ public static class DeviceIdentity
             log?.Warn("DeviceIdentity", "Cloud.DeviceIdOverride 非法（只允许 8-64 位字母、数字、-、_），已忽略并改用自动生成的标识");
         }
 
-        var file = Path.Combine(AppContext.BaseDirectory, "device.id");
+        var file = Path.Combine(AppPaths.BaseDirectory, "device.id");
 
         try
         {

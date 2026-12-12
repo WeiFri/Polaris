@@ -280,6 +280,8 @@ public sealed class CleanerService
             if (expanded != null) yield return expanded;
         }
 
+        // EXE 所在目录（便携数据）以及单文件运行时的临时解压目录（正在使用的程序文件）都要保护
+        yield return TrimSeparator(AppPaths.BaseDirectory);
         yield return TrimSeparator(AppContext.BaseDirectory);
     }
 

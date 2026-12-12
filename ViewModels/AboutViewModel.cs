@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using SmartPCManager.Core;
 using SmartPCManager.Services;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -28,7 +29,7 @@ public sealed class AboutViewModel : ObservableObject
 
     public string Developers => "微周WeiChow · MiniMax";
 
-    public string BaseDirectory { get; } = AppContext.BaseDirectory;
+    public string BaseDirectory { get; } = AppPaths.BaseDirectory;
 
     public string RuntimeVersion => RuntimeInformation.FrameworkDescription;
 

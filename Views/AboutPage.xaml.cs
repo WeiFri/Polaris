@@ -3,6 +3,7 @@ using System.IO;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SmartPCManager.Core;
 using SmartPCManager.ViewModels;
 
 namespace SmartPCManager.Views;
@@ -38,7 +39,7 @@ public sealed partial class AboutPage : Page
 
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Polaris.png");
+            var path = Path.Combine(AppPaths.BaseDirectory, "Assets", "Polaris.png");
             if (!File.Exists(path)) return;
 
             AppIcon.Source = new BitmapImage(new Uri(path));

@@ -45,6 +45,10 @@
     <PublishReadyToRun>false</PublishReadyToRun>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+
+    <!-- docs（文档与示例插件）、tools（开发辅助脚本）、publish（发布产物）都不参与编译，
+         也不能被默认 None 通配符收进去：单文件发布会把所有 None/Content 条目打进 EXE -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);docs/**;tools/**;publish/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -55,21 +59,37 @@
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
   </ItemGroup>
 
-  <!-- 插件目录：随 EXE 同级分发，运行时自动扫描 -->
+  <!-- 插件目录：随 EXE 同级分发，运行时自动扫描。
+       单文件发布时必须 ExcludeFromSingleFile，否则它只存在于 %TEMP% 解压目录，
+       用户没法往 EXE 同级的 plugins\ 里放 DLL。 -->
   <ItemGroup>
-    <None Include="plugins\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="plugins\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
-  <!-- 图标资源：Polaris.ico 给 EXE 资源与窗口标题栏用，Polaris.png 给「关于」页展示用 -->
+  <!-- 图标资源：Polaris.ico 给 EXE 资源与窗口标题栏用，Polaris.png 给「关于」页展示用。
+       同样必须落在 EXE 同级（窗口图标与「关于」页图标都按 EXE 目录查找）。 -->
   <ItemGroup>
-    <None Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Update="Assets\**\*" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <!-- 不随程序分发的工程文件。
+       单文件发布时 WindowsAppSDK 的 AutoIncludeCopyToPublishDirectoryItems 会把所有
+       None/Content 条目强制设为 CopyToPublishDirectory=PreserveNewest（项目里写 Never 会被覆盖），
+       所以只能在这里把它们从 None 里摘掉。
+       XAML 源文件必须保留：单文件发布集里只有 .xaml 源文件、没有编译产物 .xbf，页面加载依赖它们。 -->
+  <ItemGroup>
+    <None Remove="README.md" />
+    <None Remove=".gitignore" />
+    <None Remove=".gitattributes" />
+    <None Remove="app.manifest" />
   </ItemGroup>
 
   <!-- docs 下的插件示例只是文档代码，不能编进主程序：
-       否则它会被 ModuleManager 当成"内置模块"自动加载，绕过 General.EnablePlugins 开关 -->
+       否则它会被 ModuleManager 当成"内置模块"自动加载，绕过 General.EnablePlugins 开关。
+       （默认通配符已在 DefaultItemExcludes 里排除了 docs，这里只是双保险。） -->
   <ItemGroup>
     <Compile Remove="docs\**\*.cs" />
-    <None Include="docs\**\*.cs" />
   </ItemGroup>
 
 </Project>

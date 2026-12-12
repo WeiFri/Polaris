@@ -31,7 +31,7 @@ public static class AppServices
     public static bool IsInitialized { get; private set; }
 
     /// <summary>插件目录（EXE 同级 plugins\）。</summary>
-    public static string PluginDirectory => Path.Combine(AppContext.BaseDirectory, "plugins");
+    public static string PluginDirectory => Path.Combine(AppPaths.BaseDirectory, "plugins");
 
     private static CancellationTokenSource? _shutdownCts;
     private static Mutex? _instanceMutex;
@@ -40,7 +40,7 @@ public static class AppServices
     /// 重启标记文件：旧进程在拉起新进程前写入，新进程据此得知"旧实例正在退出"，
     /// 从而愿意多等几秒再判定单实例冲突。没有这个标记时，重复双击 EXE 仍然立刻退出。
     /// </summary>
-    private static string RestartMarkerPath => Path.Combine(AppContext.BaseDirectory, ".restarting");
+    private static string RestartMarkerPath => Path.Combine(AppPaths.BaseDirectory, ".restarting");
 
     /// <summary>
     /// 确保只有一个实例在运行：两个实例会争抢 config.json、重复下发 QoS 限速策略，

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using SmartPCManager.Core;
 
 namespace SmartPCManager.Services;
 
@@ -60,7 +61,7 @@ public sealed class LogService : ILogSink
     public event EventHandler<LogEntry>? EntryAdded;
 
     public LogService(string? logDirectory = null)
-        => _logDirectory = logDirectory ?? Path.Combine(AppContext.BaseDirectory, "logs");
+        => _logDirectory = logDirectory ?? Path.Combine(AppPaths.BaseDirectory, "logs");
 
     public IReadOnlyList<LogEntry> GetEntries()
     {
