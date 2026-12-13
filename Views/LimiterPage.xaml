@@ -14,7 +14,9 @@
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel Spacing="12">
                         <TextBlock Text="功能说明" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="CPU 上限、优先级、亲和性立即生效，不写注册表。出站带宽靠 Windows QoS 策略限制：需要管理员权限，会写入系统策略存储，所以默认关闭。"
+                        <TextBlock Text="CPU 上限、优先级、亲和性立即生效，不写注册表。出站带宽靠 Windows QoS 策略限制：需要管理员权限，会写入系统 QoS 策略存储，所以默认关闭。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="若系统拒绝写入持久存储，程序会自动改用临时存储（ActiveStore）：立即生效，但重启后消失，程序下次运行时会自动重建。"
                                    Style="{StaticResource MutedTextStyle}" />
                         <TextBlock Text="带宽只限出站流量，且只对新建连接生效，已建立的长连接要重连后才会受限。网站规则按域名解析出的 IP 限速（每 10 分钟重新解析），对使用 CDN 的大站点不可靠。"
                                    Style="{StaticResource MutedTextStyle}" />
@@ -50,16 +52,19 @@
                         <!-- 进程规则字段 -->
                         <StackPanel Orientation="Horizontal" Spacing="12"
                                     Visibility="{Binding IsProcessTarget, Converter={StaticResource BoolToVisibility}}">
-                            <TextBox Header="进程名（如 chrome，可带 .exe 或完整路径）"
+                            <TextBox Header="进程名（如 chrome，可带 .exe 或完整路径）" VerticalAlignment="Top"
                                      Text="{Binding ProcessName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
-                            <NumberBox Header="CPU 上限 %（0=不限制）"
-                                       Value="{Binding CpuLimit, Mode=TwoWay}"
-                                       Minimum="0" Maximum="100"
-                                       SpinButtonPlacementMode="Inline" Width="200" />
-                            <ComboBox Header="优先级" Width="150"
+                            <StackPanel Spacing="4">
+                                <NumberBox Header="CPU 上限 %（占整机 CPU）"
+                                           Value="{Binding CpuLimit, Mode=TwoWay}"
+                                           Minimum="0" Maximum="100"
+                                           SpinButtonPlacementMode="Inline" Width="220" />
+                                <TextBlock Text="{Binding CpuLimitHint}" FontSize="12" Opacity="0.7" />
+                            </StackPanel>
+                            <ComboBox Header="优先级" Width="150" VerticalAlignment="Top"
                                       ItemsSource="{Binding PriorityOptions}"
                                       SelectedIndex="{Binding PriorityIndex, Mode=TwoWay}" />
-                            <ComboBox Header="CPU 亲和性" Width="170"
+                            <ComboBox Header="CPU 亲和性" Width="170" VerticalAlignment="Top"
                                       ItemsSource="{Binding AffinityOptions}"
                                       SelectedIndex="{Binding AffinityIndex, Mode=TwoWay}" />
                         </StackPanel>

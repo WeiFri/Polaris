@@ -329,8 +329,8 @@ public sealed class CloudSettings
 public sealed class LimiterSettings
 {
     /// <summary>
-    /// 是否启用 QoS 带宽限速。默认关闭：QoS 策略会写入系统策略存储，
-    /// 需要用户知情并手动开启，且需要管理员权限。
+    /// 是否启用 QoS 带宽限速。默认关闭：QoS 策略会写入系统 QoS 策略存储
+    /// （默认存储不可写时自动改用临时存储），需要用户知情并手动开启，且需要管理员权限。
     /// </summary>
     public bool QosEnabled { get; set; }
 

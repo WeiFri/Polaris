@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,7 +59,32 @@ public sealed class LimiterViewModel : ObservableObject
     public string Domain { get => _domain; set => SetProperty(ref _domain, value); }
 
     /// <summary>CPU 上限百分比，0 表示不限制。</summary>
-    public double CpuLimit { get => _cpuLimit; set => SetProperty(ref _cpuLimit, value); }
+    public double CpuLimit
+    {
+        get => _cpuLimit;
+        set
+        {
+            if (!SetProperty(ref _cpuLimit, value)) return;
+            OnPropertyChanged(nameof(CpuLimitHint));
+        }
+    }
+
+    /// <summary>
+    /// CPU 上限对应的核数提示。上限百分比按"整机总 CPU"计算（Windows 作业对象的原生语义），
+    /// 4 逻辑核机器上 25% 才等于 1 个核；不写清楚很容易误以为"设 50%，单线程程序就只占半个核"。
+    /// </summary>
+    public string CpuLimitHint
+    {
+        get
+        {
+            var cores = Environment.ProcessorCount;
+
+            if (_cpuLimit <= 0) return $"不限制（整机 {cores} 逻辑核）";
+
+            var equivalent = _cpuLimit * cores / 100.0;
+            return $"≈ {equivalent.ToString("0.#", CultureInfo.InvariantCulture)} 核（整机 {cores} 逻辑核）";
+        }
+    }
 
     /// <summary>0=不调整 1=正常 2=低于正常 3=空闲。</summary>
     public int PriorityIndex { get => _priorityIndex; set => SetProperty(ref _priorityIndex, value); }

@@ -39,7 +39,8 @@ public sealed class LimiterRuleStatus
 /// 三类限制的落点：
 /// - CPU 上限      → Job Object 硬上限（规则内所有进程共享额度）
 /// - 优先级/亲和性 → SetPriorityClass / SetProcessAffinityMask（按记录的原值恢复）
-/// - 出站带宽      → Windows QoS 策略（默认关闭，需管理员，会写系统策略存储）
+/// - 出站带宽      → Windows QoS 策略（默认关闭，需管理员，会写系统 QoS 策略存储；
+///                   默认存储被系统拒绝时自动改用临时存储，见 <see cref="NativeQos"/>）
 ///
 /// 解除限制的方式：CPU 上限通过清零作业速率控制标志解除（进程无法移出作业）；
 /// 优先级与亲和性按原值恢复；QoS 策略通过删除策略解除。
@@ -210,12 +211,13 @@ public sealed class LimiterService : IDisposable
                 // 规则内容没变（且不需要重新解析）就不重复创建
                 if (!needResolve && runtime.QosSignature == signature && runtime.QosPolicyNames.Count > 0)
                 {
-                    runtime.QosState = "已生效";
+                    runtime.QosState = DescribeQosState(runtime.QosStore);
                     continue;
                 }
 
                 var result = CreatePolicy(rule, runtime);
-                runtime.QosState = result.Success ? "已生效" : $"失败：{result.Message}";
+                runtime.QosStore = result.Store;
+                runtime.QosState = result.Success ? DescribeQosState(result.Store) : $"失败：{result.Message}";
                 runtime.LastError = result.Success ? null : result.Message;
             }
         }
@@ -256,7 +258,7 @@ public sealed class LimiterService : IDisposable
             && runtime.ResolvedIps.SequenceEqual(ips, StringComparer.Ordinal))
         {
             runtime.ResolvedIps = ips;
-            return new QosResult(true, "策略已生效");
+            return new QosResult(true, "策略已生效", runtime.QosStore);
         }
 
         // 地址变了：先清掉旧策略，再按新地址重建
@@ -270,14 +272,22 @@ public sealed class LimiterService : IDisposable
 
         var created = new List<string>();
         string? error = null;
+        string? store = null;
 
         for (var i = 0; i < ips.Count; i++)
         {
             var policyName = $"{NativeQos.PolicyPrefix}{rule.Id}_{i + 1}";
             var result = NativeQos.CreateThrottlePolicy(policyName, null, ips[i], bitsPerSecond);
 
-            if (result.Success) created.Add(policyName);
-            else error ??= result.Message;
+            if (result.Success)
+            {
+                created.Add(policyName);
+                store ??= result.Store;
+            }
+            else
+            {
+                error ??= result.Message;
+            }
         }
 
         runtime.ResolvedIps = ips;
@@ -287,7 +297,7 @@ public sealed class LimiterService : IDisposable
         runtime.QosSignature = created.Count > 0 ? BuildSignature(rule) : null;
 
         return created.Count > 0
-            ? new QosResult(true, $"已为 {created.Count} 个地址创建限速策略")
+            ? new QosResult(true, $"已为 {created.Count} 个地址创建限速策略", store)
             : new QosResult(false, error ?? "创建限速策略失败");
     }
 
@@ -329,6 +339,7 @@ public sealed class LimiterService : IDisposable
     {
         if (runtime.QosPolicyNames.Count == 0)
         {
+            runtime.QosStore = null;
             runtime.QosState = "未启用";
             return;
         }
@@ -349,6 +360,7 @@ public sealed class LimiterService : IDisposable
         {
             runtime.QosPolicyNames.Clear();
             runtime.QosSignature = null;
+            runtime.QosStore = null;
             runtime.QosState = "未启用";
         }
         else
@@ -450,6 +462,7 @@ public sealed class LimiterService : IDisposable
             {
                 runtime.QosPolicyNames.Clear();
                 runtime.QosSignature = null;
+                runtime.QosStore = null;
                 runtime.QosState = "未启用";
             }
         }
@@ -457,6 +470,10 @@ public sealed class LimiterService : IDisposable
         _log.Info("Limiter", result.Message);
         return result;
     }
+
+    /// <summary>规则状态里对 QoS 存储的说明：临时存储不持久，重启后要靠程序重新同步。</summary>
+    private static string DescribeQosState(string? store)
+        => store == NativeQos.ActiveStoreName ? "已生效（临时存储，重启后需重新同步）" : "已生效";
 
     /// <summary>只解除进程类限制（作业 / 优先级 / 亲和性），不动 QoS 策略。</summary>
     private static void ReleaseProcessLimits(RuleRuntime runtime)
@@ -522,6 +539,8 @@ public sealed class LimiterService : IDisposable
         /// <summary>本规则当前创建的 QoS 策略名（网站规则可能对应多条）。</summary>
         public readonly List<string> QosPolicyNames = new();
         public string? QosSignature;
+        /// <summary>策略实际写入的存储；<see cref="NativeQos.ActiveStoreName"/> 表示临时存储。</summary>
+        public string? QosStore;
         /// <summary>网站规则最近一次解析域名的时间（用于定期重新解析 CDN 地址）。</summary>
         public DateTime? LastResolveTime;
         public string QosState = "未启用";

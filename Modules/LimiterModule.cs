@@ -15,8 +15,9 @@ namespace SmartPCManager.Modules;
 /// 模块 5：资源限制。
 /// 对指定程序或网站限制 CPU 占用、进程优先级、CPU 亲和性与出站带宽。
 ///
-/// 带宽限制依赖 Windows QoS 策略：需要管理员权限，且会写入系统策略存储，
-/// 因此默认关闭，需用户在界面上手动开启。
+/// 带宽限制依赖 Windows QoS 策略：需要管理员权限，且会写入系统 QoS 策略存储，
+/// 因此默认关闭，需用户在界面上手动开启。默认存储被系统拒绝写入时，会自动改用
+/// 临时存储（ActiveStore），规则状态里会注明"重启后需重新同步"。
 /// </summary>
 public sealed class LimiterModule : ModuleBase
 {
@@ -323,7 +324,7 @@ public sealed class LimiterModule : ModuleBase
             .ToList();
 
         return CommandResult.Ok(failed.Count == 0
-            ? "已开启 QoS 带宽限速（策略写入系统策略存储）"
+            ? "已开启 QoS 带宽限速"
             : $"已开启 QoS 带宽限速，但 {failed.Count} 条规则未能写入系统策略：{failed[0].Error}");
     }
 
