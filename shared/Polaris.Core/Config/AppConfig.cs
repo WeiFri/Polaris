@@ -33,8 +33,11 @@ public sealed class AppConfig
     /// <summary>自定义清理项。</summary>
     public List<CleanItemDefinition> CustomCleanItems { get; set; } = new();
 
-    /// <summary>定时任务。</summary>
+    /// <summary>定时任务（电源操作）。</summary>
     public List<ScheduledTaskDefinition> ScheduledTasks { get; set; } = new();
+
+    /// <summary>定时动作（资源限制 / AI 优化等模块命令的定时执行）。</summary>
+    public List<ScheduledActionDefinition> ScheduledActions { get; set; } = new();
 
     public static AppConfig CreateDefault() => new();
 
@@ -107,6 +110,16 @@ public sealed class AppConfig
             task.DelaySeconds = Clamp(task.DelaySeconds, 1, 604800);
             if (string.IsNullOrWhiteSpace(task.Action)) task.Action = "shutdown";
             if (task.Mode is not ("countdown" or "daily" or "once")) task.Mode = "countdown";
+        }
+
+        // 定时动作只做结构性清洗；"允许执行哪些命令"由 SchedulerModule 的白名单负责
+        ScheduledActions ??= new List<ScheduledActionDefinition>();
+        ScheduledActions.RemoveAll(a => string.IsNullOrWhiteSpace(a.Id)
+            || string.IsNullOrWhiteSpace(a.ModuleId) || string.IsNullOrWhiteSpace(a.Command));
+        foreach (var action in ScheduledActions)
+        {
+            if (action.Mode is not ("daily" or "once")) action.Mode = "daily";
+            if (string.IsNullOrWhiteSpace(action.Name)) action.Name = $"{action.ModuleId}/{action.Command}";
         }
     }
 
@@ -269,6 +282,36 @@ public sealed class ScheduledTaskDefinition
     /// <summary>daily 模式的执行时间，格式 HH:mm。</summary>
     public string DailyTime { get; set; } = "23:00";
     public DateTime? OnceAt { get; set; }
+    public bool Enabled { get; set; } = true;
+}
+
+/// <summary>
+/// 一条定时动作：到点调用某个模块的一条命令（资源限制 / AI 优化）。
+/// 允许执行的（模块, 命令）由 SchedulerModule 的白名单限定，定时任务不会被当成任意命令执行器。
+/// </summary>
+public sealed class ScheduledActionDefinition
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>目标模块 Id：limiter / optimization。</summary>
+    public string ModuleId { get; set; } = "optimization";
+
+    /// <summary>目标命令名。</summary>
+    public string Command { get; set; } = "optimize";
+
+    /// <summary>传给命令的 JSON 参数（对象）；留空表示不带参数。</summary>
+    public string ArgsJson { get; set; } = string.Empty;
+
+    /// <summary>daily（每天定点） / once（指定时间点）。</summary>
+    public string Mode { get; set; } = "daily";
+
+    /// <summary>daily 模式的执行时间，格式 HH:mm。</summary>
+    public string DailyTime { get; set; } = "03:00";
+
+    /// <summary>once 模式的执行时间。</summary>
+    public DateTime? OnceAt { get; set; }
+
     public bool Enabled { get; set; } = true;
 }
 

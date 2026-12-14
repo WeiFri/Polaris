@@ -49,7 +49,8 @@ public static class RemotePolicy
     /// <summary>
     /// 允许远程修改的配置节与字段白名单。
     /// 明确排除：cloud（防止劫持连接与窃取 API Key）、processWhitelist（防止绕过进程保护）、
-    /// customCleanItems（任意路径删除）、scheduledTasks、general、schemaVersion。
+    /// customCleanItems（任意路径删除）、scheduledTasks、scheduledActions（防止远程编排本机动作）、
+    /// general、schemaVersion。
     /// </summary>
     private static readonly Dictionary<string, HashSet<string>> PatchAllowlist = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -170,7 +171,8 @@ public static class RemotePolicy
                 return true;
 
             default:
-                // 未知模块（含第三方插件）一律拒绝
+                // 未知模块（含第三方插件）一律拒绝。
+                // scheduler（定时任务）故意不在白名单里：云端不能新增、修改或触发本机的定时动作。
                 denyReason = $"模块 {module} 不在远程白名单内";
                 return false;
         }
