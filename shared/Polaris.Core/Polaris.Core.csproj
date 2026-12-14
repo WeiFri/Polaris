@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Polaris 共享库：与界面框架无关的全部代码（Core / Config / Native / Services / Modules / ViewModels）。
+
+    WinUI 3 版与 WPF 版都只引用这里，界面（XAML）各自实现，
+    这样业务功能、配置格式、版本号天然同步，新增功能只需要写一遍。
+    需要界面线程、剪贴板、窗口句柄的地方一律走 Core/IUiPlatform.cs 里的接口，
+    由各自的界面工程在启动时注入实现。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <!-- 1607：比 WinUI 3 的 1809 下限更低，WPF 版因此可以在更老的 Windows 10 上运行 -->
+    <TargetPlatformMinVersion>10.0.14393.0</TargetPlatformMinVersion>
+    <RootNamespace>SmartPCManager</RootNamespace>
+    <AssemblyName>Polaris.Core</AssemblyName>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Platforms>x86;x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 服务启停（封装 Win32 SCManager，属于系统 API 封装层的一部分） -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+  </ItemGroup>
+
+  <!-- 两个界面工程要直接调用 NativeMethods 等内部类型（设置窗口图标等） -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Polaris" />
+    <InternalsVisibleTo Include="Polaris.Wpf" />
+  </ItemGroup>
+
+</Project>

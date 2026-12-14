@@ -1,7 +1,9 @@
 using System;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using SmartPCManager.Platform;
 using SmartPCManager.Services;
+using WinRT.Interop;
 
 namespace SmartPCManager;
 
@@ -41,6 +43,11 @@ public partial class App : Application
         }
 
         MainWindow = new MainWindow();
+
+        // 共享库需要的平台能力：剪贴板与主窗口句柄（文件选择器要绑定它）
+        AppServices.Clipboard = new WinRtClipboard();
+        AppServices.MainWindowHandle = WindowNative.GetWindowHandle(MainWindow);
+
         MainWindow.Closed += (_, _) => AppServices.Shutdown();
         MainWindow.Activate();
     }

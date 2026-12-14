@@ -5,6 +5,9 @@
     构建要求：.NET 8 SDK + Windows 10 SDK(10.0.19041) + Windows App SDK 1.6+
     详细发布步骤见 docs/部署与发布说明.md
 
+    本工程只包含界面层（App / MainWindow / Views / Converters / Platform）。
+    业务代码全部在 shared\Polaris.Core，与 WPF 版共用；版本号在根目录 Directory.Build.props 里统一声明。
+
     注意：AssemblyName 改成了 Polaris，但 RootNamespace 仍是 SmartPCManager。
     命名空间是代码内部的组织方式，改名要动 60+ 源文件且会连带影响插件契约，
     收益远小于风险，所以刻意保持不变。
@@ -22,9 +25,6 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>1.4.3</Version>
-    <Product>Polaris</Product>
-    <Company>微周WeiChow · MiniMax</Company>
 
     <!-- WinUI 3 / 非打包（免安装） -->
     <UseWinUI>true</UseWinUI>
@@ -46,17 +46,21 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
 
-    <!-- docs（文档与示例插件）、tools（开发辅助脚本）、publish（发布产物）都不参与编译，
+    <!-- docs（文档与示例插件）、tools（开发辅助脚本）、publish（发布产物）、tests（单元测试）、
+         shared（共享库）、wpf（WPF 版界面工程）都不参与本工程编译，
          也不能被默认 None 通配符收进去：单文件发布会把所有 None/Content 条目打进 EXE -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);docs/**;tools/**;publish/**;tests/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);docs/**;tools/**;publish/**;tests/**;shared/**;wpf/**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <!-- 业务代码：与 WPF 版共用同一份源码 -->
+  <ItemGroup>
+    <ProjectReference Include="shared\Polaris.Core\Polaris.Core.csproj" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- WinUI 3 框架：可替换为更新的 1.6+/1.7+ 稳定版 -->
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250228001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
-    <!-- 服务启停（封装 Win32 SCManager，属于系统 API 封装层的一部分） -->
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
   </ItemGroup>
 
   <!-- 插件目录：随 EXE 同级分发，运行时自动扫描。
@@ -90,7 +94,7 @@
        （默认通配符已在 DefaultItemExcludes 里排除了 docs，这里只是双保险。） -->
   <ItemGroup>
     <Compile Remove="docs\**\*.cs" />
-    <!-- tests 下是独立的 xunit 测试工程（引用宿主程序集文件），同样不能编进主程序。 -->
+    <!-- tests 下是独立的 xunit 测试工程（引用共享库工程），同样不能编进主程序。 -->
     <Compile Remove="tests\**\*.cs" />
   </ItemGroup>
 

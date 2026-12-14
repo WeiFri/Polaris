@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.UI.Dispatching;
 using SmartPCManager.Config;
 using SmartPCManager.Core;
 using SmartPCManager.Services;
@@ -24,8 +23,14 @@ public static class AppServices
     public static ResourceMonitorService Monitor { get; private set; } = null!;
     public static ModuleManager Modules { get; private set; } = null!;
 
-    /// <summary>UI 线程调度队列，由主窗口在创建时赋值。</summary>
-    public static DispatcherQueue? UiDispatcher { get; set; }
+    /// <summary>界面线程调度器，由界面工程在创建主窗口时赋值（WinUI / WPF 各自实现）。</summary>
+    public static IUiDispatcher? UiDispatcher { get; set; }
+
+    /// <summary>剪贴板，由界面工程注入实现。</summary>
+    public static IUiClipboard? Clipboard { get; set; }
+
+    /// <summary>主窗口句柄：文件选择器等 WinRT 组件必须绑定它，否则非打包应用会抛 COM 异常。</summary>
+    public static IntPtr MainWindowHandle { get; set; }
 
     public static Exception? StartupError { get; set; }
     public static bool IsInitialized { get; private set; }

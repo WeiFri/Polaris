@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using SmartPCManager.Core;
 using SmartPCManager.Native;
+using SmartPCManager.Platform;
 using SmartPCManager.Services;
 using SmartPCManager.Views;
 using WinRT.Interop;
@@ -25,7 +26,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
 
-        AppServices.UiDispatcher = DispatcherQueue;
+        AppServices.UiDispatcher = new WinUiDispatcher(DispatcherQueue);
 
         // Windows 11 Mica 材质（Windows 10 会自动回退）
         try

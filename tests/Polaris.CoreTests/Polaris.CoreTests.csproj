@@ -3,12 +3,12 @@
   <!--
     Polaris 核心逻辑单元测试。
 
-    刻意引用宿主程序集文件（Polaris.dll）而不是宿主工程：
-    宿主是 WinUI 3 工程，直接 ProjectReference 会把 PriGen、WindowsAppSDK 打包目标一起拉进来，测试工程编不过。
-    被测的都是不依赖 WinUI 的纯逻辑：远程授权、LLM 客户端、DPAPI、修复动作表、配置、模块管理器、云端客户端。
+    直接引用共享库工程（shared\Polaris.Core）：被测的都是不依赖界面的纯逻辑——
+    远程授权、LLM 客户端、DPAPI、修复动作表、配置、模块管理器、云端客户端、定时服务。
+    共享库是普通类库，不再需要像以前那样绕开 WinUI 3 工程、也不用复制 WindowsAppRuntime 原生 DLL。
 
-    运行前必须先编译宿主（Release）：
-      dotnet build SmartPCManager.csproj -c Release
+    运行前必须先编译示例插件（模块管理器测试会真的加载它）：
+      dotnet build docs\samples\StartupPlugin\StartupPlugin.csproj -c Release
       dotnet test  tests\Polaris.CoreTests\Polaris.CoreTests.csproj
   -->
   <PropertyGroup>
@@ -22,8 +22,7 @@
     <AssemblyName>Polaris.CoreTests</AssemblyName>
     <RootNamespace>Polaris.CoreTests</RootNamespace>
 
-    <!-- 宿主与示例插件的编译输出目录（相对本文件） -->
-    <PolarisHostDir>$(MSBuildThisFileDirectory)..\..\bin\Release\net8.0-windows10.0.19041.0\win-x64\</PolarisHostDir>
+    <!-- 示例插件的编译输出目录（相对本文件） -->
     <PolarisPluginDir>$(MSBuildThisFileDirectory)..\..\docs\samples\StartupPlugin\bin\Release\net8.0-windows10.0.19041.0\</PolarisPluginDir>
   </PropertyGroup>
 
@@ -34,30 +33,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="Polaris">
-      <HintPath>$(PolarisHostDir)Polaris.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
+    <ProjectReference Include="..\..\shared\Polaris.Core\Polaris.Core.csproj" />
   </ItemGroup>
 
-  <!-- 示例插件 DLL：模块管理器测试要真的把它加载起来（插件引用的宿主程序集就是输出目录里的 Polaris.dll） -->
+  <!-- 示例插件 DLL：模块管理器测试要真的把它加载起来（插件引用的共享库由测试输出目录提供） -->
   <ItemGroup Condition="Exists('$(PolarisPluginDir)SmartPCManager.Plugin.Startup.dll')">
     <None Include="$(PolarisPluginDir)SmartPCManager.Plugin.Startup.dll"
           Link="SmartPCManager.Plugin.Startup.dll"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-
-  <!-- 宿主程序集带着 WindowsAppSDK 的模块初始化器：加载 Polaris.dll 时会 P/Invoke Microsoft.WindowsAppRuntime.dll。
-       测试输出目录里没有这个原生 DLL 就会 DllNotFoundException（模块初始化失败 = 整个测试程序集不可用），
-       所以把宿主的 WindowsAppRuntime 原生 DLL 一并复制过来。被测逻辑本身不依赖 WinUI。 -->
-  <ItemGroup>
-    <None Include="$(PolarisHostDir)Microsoft.WindowsAppRuntime*.dll" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(PolarisHostDir)WindowsAppRuntime.DeploymentExtensions.*.dll" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-
-  <Target Name="CheckPolarisHost" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(PolarisHostDir)Polaris.dll')"
-           Text="找不到宿主程序集 $(PolarisHostDir)Polaris.dll。请先在仓库根目录执行：dotnet build SmartPCManager.csproj -c Release" />
-  </Target>
 
 </Project>

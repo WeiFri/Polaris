@@ -44,10 +44,10 @@ public static class FilePickerHelper
 
     private static void Initialize(object picker)
     {
-        var window = App.MainWindow;
-        if (window == null) return;
+        // 窗口句柄由界面工程注入（WinUI 用 WindowNative，WPF 用 WindowInteropHelper）
+        var hwnd = AppServices.MainWindowHandle;
+        if (hwnd == IntPtr.Zero) return;
 
-        var hwnd = WindowNative.GetWindowHandle(window);
         InitializeWithWindow.Initialize(picker, hwnd);
     }
 }

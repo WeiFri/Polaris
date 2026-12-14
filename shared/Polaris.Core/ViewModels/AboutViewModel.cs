@@ -6,7 +6,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using SmartPCManager.Core;
 using SmartPCManager.Services;
-using Windows.ApplicationModel.DataTransfer;
 
 namespace SmartPCManager.ViewModels;
 
@@ -81,9 +80,14 @@ public sealed class AboutViewModel : ObservableObject
     {
         try
         {
-            var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-            package.SetText(BuildInfoText());
-            Clipboard.SetContent(package);
+            var clipboard = AppServices.Clipboard;
+            if (clipboard == null)
+            {
+                StatusMessage = "复制失败：剪贴板不可用";
+                return;
+            }
+
+            clipboard.SetText(BuildInfoText());
 
             StatusMessage = "版本信息已复制到剪贴板";
         }

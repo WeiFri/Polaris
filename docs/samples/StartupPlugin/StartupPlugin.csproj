@@ -3,10 +3,9 @@
   <!--
     插件示例工程（不加入主解决方案，需单独编译后把 DLL 放到 EXE 同级 plugins 目录）。
 
-    注意这里引用的是**宿主程序集文件**，而不是宿主工程：
-    引用工程会把 Windows App SDK 的打包目标（PriGen 等）一起带进插件工程，
-    在只有 .NET SDK、没有完整 VS 工具链的机器上会直接编译失败。
-    <Private>false</Private>：只保留编译期引用，不把宿主程序集复制到插件输出目录，
+    插件契约（IModule 等）在共享库 Polaris.Core 里，所以这里直接引用共享库工程
+    （以前引用的是 WinUI 3 宿主程序集文件，绕开打包目标；共享库是普通类库，不再需要绕）。
+    <Private>false</Private>：只保留编译期引用，不把共享库复制到插件输出目录，
     否则运行时会出现两份 IModule 契约类型，类型判断会失败。
   -->
   <PropertyGroup>
@@ -14,27 +13,14 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
-    <UseWinUI>false</UseWinUI>
     <OutputType>Library</OutputType>
     <AssemblyName>SmartPCManager.Plugin.Startup</AssemblyName>
     <RootNamespace>SmartPCManager.Plugin.Startup</RootNamespace>
-
-    <!-- 先编译一次主程序生成 Polaris.dll；路径不同时用 -p:HostAssemblyPath=... 覆盖 -->
-    <HostAssemblyPath Condition="'$(HostAssemblyPath)' == ''">..\..\..\bin\Release\net8.0-windows10.0.19041.0\win-x64\Polaris.dll</HostAssemblyPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Reference 的 Include 必须是宿主程序集的简单名（csproj 里的 AssemblyName），
-         命名空间仍叫 SmartPCManager.*，两者互不影响 -->
-    <Reference Include="Polaris">
-      <HintPath>$(HostAssemblyPath)</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <!-- 命名空间仍叫 SmartPCManager.*，与程序集名互不影响 -->
+    <ProjectReference Include="..\..\..\shared\Polaris.Core\Polaris.Core.csproj" Private="false" />
   </ItemGroup>
-
-  <Target Name="CheckHostAssembly" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(HostAssemblyPath)')"
-           Text="找不到宿主程序集 $(HostAssemblyPath)。请先编译主程序，或用 -p:HostAssemblyPath=完整路径 指定。" />
-  </Target>
 
 </Project>

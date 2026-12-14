@@ -73,8 +73,13 @@ public sealed class ModuleManager : IAsyncDisposable
     {
         var result = new List<DiscoveredModule>();
 
-        var hostAsm = Assembly.GetEntryAssembly() ?? typeof(ModuleManager).Assembly;
-        foreach (var type in SafeGetTypes(hostAsm).Where(IsModuleType))
+        // 内置模块都在共享库里；入口程序集（界面工程）里如果也定义了模块，一并发现
+        var assemblies = new List<Assembly> { typeof(ModuleManager).Assembly };
+        var entryAsm = Assembly.GetEntryAssembly();
+        if (entryAsm != null && entryAsm != assemblies[0]) assemblies.Add(entryAsm);
+
+        foreach (var asm in assemblies)
+        foreach (var type in SafeGetTypes(asm).Where(IsModuleType))
         {
             try
             {
@@ -357,17 +362,20 @@ public sealed class ModuleManager : IAsyncDisposable
            && t.GetConstructor(Type.EmptyTypes) != null;
 
     /// <summary>
-    /// 是否为宿主程序集本身。
+    /// 是否为宿主程序集本身（界面程序集或共享库）。
     /// 注意只能精确匹配文件名：按前缀匹配会把 SmartPCManager.Plugin.* 这类
     /// 命名空间风格的插件 DLL 一起误杀（示例插件就曾经因此永远加载不了）。
-    /// 宿主程序集名取自当前入口程序集，而不是写死字符串——改了 AssemblyName 也不会漏掉。
+    /// 宿主程序集名取自当前入口程序集与共享库，而不是写死字符串——改了 AssemblyName 也不会漏掉。
     /// </summary>
     private static bool IsHostAssemblyFile(string fileName)
     {
-        var hostName = (Assembly.GetEntryAssembly() ?? typeof(ModuleManager).Assembly).GetName().Name;
+        var name = Path.GetFileNameWithoutExtension(fileName);
 
-        return string.Equals(Path.GetFileNameWithoutExtension(fileName), hostName,
-            StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(name, typeof(ModuleManager).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var entryName = Assembly.GetEntryAssembly()?.GetName().Name;
+        return entryName != null && string.Equals(name, entryName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static IEnumerable<Type> SafeGetTypes(Assembly asm)

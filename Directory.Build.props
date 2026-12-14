@@ -1,0 +1,14 @@
+<Project>
+
+  <!--
+    所有工程共享的产品信息。
+    WinUI 3 版、WPF 版与共享库必须保持同一个版本号，所以版本只在这里写一次，
+    各工程的 csproj 不再单独声明 Version / Product / Company。
+  -->
+  <PropertyGroup>
+    <Version>1.5.0</Version>
+    <Product>Polaris</Product>
+    <Company>微周WeiChow · MiniMax</Company>
+  </PropertyGroup>
+
+</Project>

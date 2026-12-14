@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.UI.Dispatching;
 using SmartPCManager.Config;
 using SmartPCManager.Core;
 using SmartPCManager.Services;
@@ -37,7 +36,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     public const string QuickTaskId = "quick-shutdown";
 
     private readonly EventHandler<ConfigChangedEventArgs> _configHandler;
-    private DispatcherQueueTimer? _quickTimer;
+    private IUiTimer? _quickTimer;
 
     private double _countdownSeconds = 60;
     private bool _forceClose;
