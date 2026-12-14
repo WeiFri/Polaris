@@ -1,0 +1,150 @@
+<UserControl
+    x:Class="SmartPCManager.Wpf.Views.CloudPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="clr-namespace:SmartPCManager.Wpf.Controls">
+
+    <Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="24">
+            <StackPanel controls:Spacing.Value="16" MaxWidth="1400" HorizontalAlignment="Center">
+
+                <TextBlock Text="云端控制" Style="{StaticResource PageTitleStyle}" />
+
+                <!-- 连接状态与配置 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="连接状态" Style="{StaticResource SectionTitleStyle}" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="8">
+                            <Ellipse x:Name="StateDot" Width="10" Height="10" VerticalAlignment="Center" Fill="Gray" />
+                            <TextBlock Text="{Binding StateText}" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="CloudStateText" />
+                            <TextBlock Text="设备标识：" Opacity="0.7" Margin="24,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DeviceId}" FontFamily="Consolas" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="CloudDeviceId" />
+                        </StackPanel>
+
+                        <StackPanel>
+                            <TextBlock Text="云端服务地址（支持 http/https/ws/wss）" Style="{StaticResource LabelTextStyle}" />
+                            <TextBox AutomationProperties.AutomationId="CloudServerUrlBox"
+                                     Text="{Binding ServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel>
+                                <TextBlock Text="通信模式" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="260"
+                                          AutomationProperties.AutomationId="CloudModeBox"
+                                          ItemsSource="{Binding Modes}"
+                                          DisplayMemberPath="Display"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding Mode, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel controls:Spacing.Value="4">
+                                <TextBlock Text="API Key（可选）" Style="{StaticResource LabelTextStyle}" />
+                                <PasswordBox x:Name="ApiKeyBox"
+                                             Width="320"
+                                             PasswordChanged="ApiKeyBox_PasswordChanged" />
+                                <StackPanel Orientation="Horizontal" controls:Spacing.Value="8">
+                                    <TextBlock Text="{Binding MaskedKeyText}" Opacity="0.8" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="CloudMaskedKey" />
+                                    <Button Content="清除密钥"
+                                            AutomationProperties.AutomationId="CloudClearKeyButton"
+                                            Command="{Binding ClearKeyCommand}" IsEnabled="{Binding HasStoredKey}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <TextBlock Text="API Key 用 DPAPI 加密保存，只在当前 Windows 用户与本机可解密；换机器或换用户后需要重新填写。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="保存配置"
+                                    AutomationProperties.AutomationId="CloudSaveButton"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding SaveCommand}" />
+                            <Button Content="连接"
+                                    AutomationProperties.AutomationId="CloudConnectButton"
+                                    Command="{Binding ConnectCommand}" />
+                            <Button Content="断开"
+                                    AutomationProperties.AutomationId="CloudDisconnectButton"
+                                    Command="{Binding DisconnectCommand}" />
+                            <Button Content="立即上报状态"
+                                    AutomationProperties.AutomationId="CloudSendStatusButton"
+                                    Command="{Binding SendStatusCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="CloudStatusText" />
+                        <TextBlock Text="服务地址可自定义，断线后会自动重连；通信协议见随程序附带的《云端通信协议》文档。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 远程授权与安全 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="8">
+                        <TextBlock Text="远程授权与安全" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="远程指令走白名单：只有下面勾选的能力能被云端调用，未知模块和第三方插件一律拒绝；服务启停、清理项、配置补丁还会再做一层参数校验。改完点上方「保存配置」生效。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <CheckBox Content="允许远程一键优化与清理" IsChecked="{Binding AllowRemoteOptimize, Mode=TwoWay}" />
+                        <CheckBox Content="允许远程关机 / 重启 / 定时任务（高风险，默认关闭）" IsChecked="{Binding AllowRemoteShutdown, Mode=TwoWay}" />
+                        <CheckBox Content="允许远程修改配置（仅限阈值类字段）" IsChecked="{Binding AllowRemoteConfigWrite, Mode=TwoWay}" />
+                        <CheckBox Content="允许远程管理资源限制规则（默认关闭）" IsChecked="{Binding AllowRemoteLimiter, Mode=TwoWay}" />
+                        <CheckBox Content="允许明文 http/ws 连接非本机服务端（不建议）" IsChecked="{Binding AllowInsecureTransport, Mode=TwoWay}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 远程指令日志 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="8">
+                        <TextBlock Text="远程指令日志" Style="{StaticResource SectionTitleStyle}" />
+
+                        <TextBlock Text="尚未收到远程指令。"
+                                   Opacity="0.6"
+                                   Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <!-- 列标题：列宽与下方每一行保持一致 -->
+                        <Grid Margin="12,0,0,0"
+                              Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="80" />
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="160" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="时间" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="1" Text="模块" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="2" Text="指令" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="3" Text="结果" FontSize="12" Opacity="0.6" />
+                        </Grid>
+
+                        <ListBox ItemsSource="{Binding RemoteLogs}"
+                                 AutomationProperties.AutomationId="CloudRemoteLogList"
+                                 MaxHeight="320"
+                                 Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="80" />
+                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding TimeText}" FontSize="12" Opacity="0.7" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Module}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Command}" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Message}" TextWrapping="Wrap" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

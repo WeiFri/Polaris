@@ -1,0 +1,244 @@
+<UserControl
+    x:Class="SmartPCManager.Wpf.Views.LimiterPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="clr-namespace:SmartPCManager.Wpf.Controls">
+
+    <Grid x:Name="Root">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="24">
+            <StackPanel controls:Spacing.Value="16" MaxWidth="1400" HorizontalAlignment="Center">
+
+                <TextBlock Text="资源限制" Style="{StaticResource PageTitleStyle}" />
+
+                <!-- 说明与全局开关 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="功能说明" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="CPU 上限、优先级、亲和性立即生效，不写注册表。出站带宽靠 Windows QoS 策略限制：需要管理员权限，会写入系统 QoS 策略存储，所以默认关闭。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="若系统拒绝写入持久存储，程序会自动改用临时存储（ActiveStore）：立即生效，但重启后消失，程序下次运行时会自动重建。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="带宽只限出站流量，且只对新建连接生效，已建立的长连接要重连后才会受限。网站规则按域名解析出的 IP 限速（每 10 分钟重新解析），对使用 CDN 的大站点不可靠。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="{Binding AdminText}" Opacity="0.85" TextWrapping="Wrap" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="24">
+                            <CheckBox Content="启用 QoS 带宽限速（需管理员）" IsChecked="{Binding QosEnabled, Mode=TwoWay}" />
+                            <CheckBox Content="退出时移除 QoS 策略" IsChecked="{Binding RemoveQosOnExit, Mode=TwoWay}" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="刷新状态" Command="{Binding RefreshCommand}" />
+                            <Button Content="移除全部 QoS 策略" Click="RemoveAllQos_Click" />
+                            <Button Content="解除全部限制" Click="ReleaseAll_Click" />
+                        </StackPanel>
+
+                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 新增规则 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="新增规则" Style="{StaticResource SectionTitleStyle}" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel>
+                                <TextBlock Text="规则名称（可选）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="220" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="限制对象" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="140"
+                                          ItemsSource="{Binding TargetTypes}"
+                                          SelectedIndex="{Binding TargetTypeIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 进程规则字段 -->
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12"
+                                    Visibility="{Binding IsProcessTarget, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel VerticalAlignment="Top">
+                                <TextBlock Text="进程名（如 chrome，可带 .exe 或完整路径）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding ProcessName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
+                            </StackPanel>
+                            <StackPanel controls:Spacing.Value="4">
+                                <TextBlock Text="CPU 上限 %（占整机 CPU）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding CpuLimit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="220" />
+                                <TextBlock Text="{Binding CpuLimitHint}" FontSize="12" Opacity="0.7" />
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Top">
+                                <TextBlock Text="优先级" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="150"
+                                          ItemsSource="{Binding PriorityOptions}"
+                                          SelectedIndex="{Binding PriorityIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Top">
+                                <TextBlock Text="CPU 亲和性" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="170"
+                                          ItemsSource="{Binding AffinityOptions}"
+                                          SelectedIndex="{Binding AffinityIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 网站规则字段 -->
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12"
+                                    Visibility="{Binding IsWebsiteTarget, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <TextBlock Text="域名（如 example.com）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding Domain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
+                            </StackPanel>
+                            <Button Content="解析域名" Command="{Binding ResolveDomainCommand}" VerticalAlignment="Bottom" />
+                            <TextBlock Text="{Binding ResolvedIpsText}" VerticalAlignment="Center"
+                                       Opacity="0.7" TextWrapping="Wrap" MaxWidth="480" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel>
+                                <TextBlock Text="出站带宽 Kbps（0=不限制，需开启 QoS）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding BandwidthKbps, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="320" />
+                            </StackPanel>
+                            <Button Content="添加规则"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding AddRuleCommand}"
+                                    VerticalAlignment="Bottom" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 规则列表 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="8">
+                        <TextBlock Text="规则列表" Style="{StaticResource SectionTitleStyle}" />
+
+                        <TextBlock Text="暂无规则，可在上方添加。"
+                                   Opacity="0.6"
+                                   Visibility="{Binding HasRules, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListBox ItemsSource="{Binding Rules}"
+                                 MaxHeight="380"
+                                 Visibility="{Binding HasRules, Converter={StaticResource BoolToVisibility}}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel controls:Spacing.Value="2">
+                                            <StackPanel Orientation="Horizontal" controls:Spacing.Value="8">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding StateText}" Opacity="0.7" />
+                                                <TextBlock Text="{Binding AttachedText}" Opacity="0.7" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Target}" FontSize="12" Opacity="0.8" />
+                                            <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding QosState}" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding ResolvedIps}" FontSize="12" Opacity="0.6" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Error}" FontSize="12" Foreground="OrangeRed" TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="1" Content="{Binding ToggleText}" Margin="12,0,0,0"
+                                                VerticalAlignment="Center" Click="ToggleRule_Click" />
+                                        <Button Grid.Column="2" Content="删除" Margin="8,0,0,0"
+                                                VerticalAlignment="Center" Click="RemoveRule_Click" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- 定时任务 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <TextBlock Text="定时任务" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+                            <Button Content="刷新" Command="{Binding Schedule.RefreshCommand}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="到点自动执行上面的动作。程序需要保持运行；同一个动作上一次没跑完时会跳过这一次。涉及 QoS 的动作需要管理员权限。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel>
+                                <TextBlock Text="动作" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="220"
+                                          ItemsSource="{Binding Schedule.Actions}"
+                                          DisplayMemberPath="Display"
+                                          SelectedIndex="{Binding Schedule.ActionIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding Schedule.NeedsRule, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="规则" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="220"
+                                          ItemsSource="{Binding Schedule.Rules}"
+                                          DisplayMemberPath="Name"
+                                          SelectedIndex="{Binding Schedule.RuleIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="周期" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="140"
+                                          ItemsSource="{Binding Schedule.Modes}"
+                                          SelectedIndex="{Binding Schedule.ModeIndex, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="时间（HH:mm）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Width="130"
+                                         Text="{Binding Schedule.TimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding Schedule.IsOnce, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="日期（yyyy-MM-dd）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Width="170"
+                                         Text="{Binding Schedule.DateText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <Button Content="添加定时"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding Schedule.AddCommand}"
+                                    VerticalAlignment="Bottom" />
+                        </StackPanel>
+
+                        <TextBlock Text="暂无定时任务。" Opacity="0.6"
+                                   Visibility="{Binding Schedule.HasItems, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListBox ItemsSource="{Binding Schedule.Items}" MaxHeight="300"
+                                 Visibility="{Binding Schedule.HasItems, Converter={StaticResource BoolToVisibility}}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel controls:Spacing.Value="2">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding ActionText}" FontSize="12" Opacity="0.8" />
+                                            <TextBlock Text="{Binding ScheduleText}" FontSize="12" Opacity="0.8" />
+                                            <TextBlock Text="{Binding NextRunText}" FontSize="12" Opacity="0.7" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="1" Content="立即执行" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.RunNowCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Grid.Column="2" Content="{Binding ToggleText}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.ToggleCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Grid.Column="3" Content="删除" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.RemoveCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <TextBlock Text="{Binding Schedule.StatusMessage}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

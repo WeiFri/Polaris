@@ -1,0 +1,17 @@
+<UserControl
+    x:Class="SmartPCManager.Wpf.Controls.Sparkline"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Height="40">
+
+    <Canvas x:Name="RootCanvas">
+        <!-- 面积（半透明）+ 折线，组成迷你趋势图 -->
+        <Polygon x:Name="Area" Fill="{StaticResource AccentBrush}" Opacity="0.16" />
+        <Polyline x:Name="Line"
+                  Stroke="{StaticResource AccentBrush}"
+                  StrokeThickness="1.6"
+                  StrokeLineJoin="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeStartLineCap="Round" />
+    </Canvas>
+</UserControl>

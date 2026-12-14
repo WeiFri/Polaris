@@ -8,6 +8,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "shared", "shared", "{EE77D6
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Polaris.Core", "shared\Polaris.Core\Polaris.Core.csproj", "{0530CD9A-D3A4-4B77-BF13-D3BCC3C802BA}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "wpf", "wpf", "{1D4B7E62-9C3A-4F58-8B2E-6A9D0C5F3E71}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Polaris.Wpf", "wpf\Polaris.Wpf\Polaris.Wpf.csproj", "{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -22,11 +26,16 @@ Global
 		{0530CD9A-D3A4-4B77-BF13-D3BCC3C802BA}.Debug|x64.Build.0 = Debug|x64
 		{0530CD9A-D3A4-4B77-BF13-D3BCC3C802BA}.Release|x64.ActiveCfg = Release|x64
 		{0530CD9A-D3A4-4B77-BF13-D3BCC3C802BA}.Release|x64.Build.0 = Release|x64
+		{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90}.Debug|x64.Build.0 = Debug|Any CPU
+		{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90}.Release|x64.ActiveCfg = Release|Any CPU
+		{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90}.Release|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{0530CD9A-D3A4-4B77-BF13-D3BCC3C802BA} = {EE77D6B6-AA92-4FEC-88FD-EB97C11C5AFC}
+		{7C3E9A21-4B58-4D6F-9E2A-1F5D8B3C6A90} = {1D4B7E62-9C3A-4F58-8B2E-6A9D0C5F3E71}
 	EndGlobalSection
 EndGlobal

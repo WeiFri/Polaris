@@ -1,0 +1,213 @@
+<UserControl
+    x:Class="SmartPCManager.Wpf.Views.SystemControlPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="clr-namespace:SmartPCManager.Wpf.Controls">
+
+    <Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="24">
+            <StackPanel controls:Spacing.Value="16" MaxWidth="1400" HorizontalAlignment="Center">
+
+                <TextBlock Text="系统控制" Style="{StaticResource PageTitleStyle}" />
+
+                <!-- 电源操作 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="电源操作" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="关机、重启等操作由 Windows 原生接口执行；设置倒计时后可用「取消关机倒计时」随时撤销。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="16">
+                            <StackPanel>
+                                <TextBlock Text="倒计时（秒，0 表示立即执行）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding CountdownSeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="240" />
+                            </StackPanel>
+                            <CheckBox Content="强制关闭应用" IsChecked="{Binding ForceClose, Mode=TwoWay}" VerticalAlignment="Bottom" />
+                            <TextBlock Text="{Binding CountdownText}"
+                                       VerticalAlignment="Bottom"
+                                       Opacity="0.8" />
+                        </StackPanel>
+
+                        <!-- 倒计时快捷按钮 -->
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="8">
+                            <TextBlock Text="快捷设置：" VerticalAlignment="Center" Opacity="0.7" />
+                            <Button Content="立即" Command="{Binding SetCountdownCommand}" CommandParameter="0" />
+                            <Button Content="30 秒" Command="{Binding SetCountdownCommand}" CommandParameter="30" />
+                            <Button Content="1 分钟" Command="{Binding SetCountdownCommand}" CommandParameter="60" />
+                            <Button Content="5 分钟" Command="{Binding SetCountdownCommand}" CommandParameter="300" />
+                            <Button Content="30 分钟" Command="{Binding SetCountdownCommand}" CommandParameter="1800" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="关机" Click="Shutdown_Click" />
+                            <Button Content="重启" Click="Restart_Click" />
+                            <Button Content="注销" Click="Logoff_Click" />
+                            <Button Content="睡眠" Click="Sleep_Click" />
+                            <Button Content="休眠" Click="Hibernate_Click" />
+                            <Button Content="锁屏" Click="Lock_Click" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="取消关机倒计时" Command="{Binding AbortCommand}" />
+                            <Button Content="以管理员身份重启本程序" Command="{Binding RunAsAdminCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 指定时间关机（快捷入口） -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="定时关机（指定时间）" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="选好日期和时间点「设定」即可，到点直接执行，不需要先创建定时任务。同一时间只保留一个设定，改时间直接再点一次「设定」。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   TextWrapping="Wrap" />
+
+                        <!-- WPF 没有 TimePicker：时间用 HH:mm 文本框输入，格式不对时保持原值 -->
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="16">
+                            <StackPanel>
+                                <TextBlock Text="日期" Style="{StaticResource LabelTextStyle}" />
+                                <DatePicker SelectedDate="{Binding QuickDate, Mode=TwoWay, Converter={StaticResource DateTimeOffsetToDateTime}}"
+                                            Width="180" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="时间（HH:mm）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding QuickTime, Mode=TwoWay, UpdateSourceTrigger=LostFocus, Converter={StaticResource TimeSpanText}}"
+                                         Width="140" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="动作" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="140"
+                                          ItemsSource="{Binding ActionOptions}"
+                                          DisplayMemberPath="Display"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding QuickAction, Mode=TwoWay}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="设定"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding SetQuickShutdownCommand}" />
+                            <Button Content="取消定时关机"
+                                    Command="{Binding CancelQuickShutdownCommand}"
+                                    IsEnabled="{Binding HasQuickTask}" />
+                            <TextBlock Text="{Binding QuickStatus}"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       Opacity="0.9" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 定时任务 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="12">
+                        <TextBlock Text="定时任务" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="需要「每天定点」「倒计时」或多个任务并存时用这里；只想关一次机用上面的卡片更省事。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   TextWrapping="Wrap" />
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel>
+                                <TextBlock Text="任务名称" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding TaskName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="200" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="动作" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="140"
+                                          ItemsSource="{Binding ActionOptions}"
+                                          DisplayMemberPath="Display"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding TaskAction, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="模式" Style="{StaticResource LabelTextStyle}" />
+                                <ComboBox Width="140"
+                                          ItemsSource="{Binding ModeOptions}"
+                                          DisplayMemberPath="Display"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding TaskMode, Mode=TwoWay}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 只显示当前模式对应的输入框：三个字段互斥，同时摆出来容易填错 -->
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <StackPanel Visibility="{Binding IsCountdownMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="倒计时秒数" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding DelaySeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="240" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding IsDailyMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="每天执行时间（HH:mm）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding DailyTime, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="180" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding IsOnceMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="指定时间（yyyy-MM-dd HH:mm）" Style="{StaticResource LabelTextStyle}" />
+                                <TextBox Text="{Binding OnceAtText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="260" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="新增任务"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding AddTaskCommand}" />
+                            <Button Content="刷新列表" Command="{Binding RefreshTasksCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Text="暂无定时任务。"
+                                   Opacity="0.6"
+                                   Visibility="{Binding HasTasks, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <!-- 列标题：列宽与下方每一行保持一致 -->
+                        <Grid Margin="12,0,0,0"
+                              Visibility="{Binding HasTasks, Converter={StaticResource BoolToVisibility}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200" />
+                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="200" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="任务名称" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="1" Text="动作" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="2" Text="触发方式" FontSize="12" Opacity="0.6" />
+                            <TextBlock Grid.Column="3" Text="下次执行" FontSize="12" Opacity="0.6" />
+                        </Grid>
+
+                        <ListBox ItemsSource="{Binding Tasks}" MaxHeight="240"
+                                 Visibility="{Binding HasTasks, Converter={StaticResource BoolToVisibility}}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="200" />
+                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="200" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Action}" Opacity="0.8" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Detail}" Opacity="0.8" />
+                                        <TextBlock Grid.Column="3" Text="{Binding NextRunText}" Opacity="0.8" />
+                                        <Button Grid.Column="4" Content="删除" Click="RemoveTask_Click" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- 操作日志 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="8">
+                        <TextBlock Text="操作日志" Style="{StaticResource SectionTitleStyle}" />
+                        <ListBox ItemsSource="{Binding ActionLogs}" MaxHeight="200" />
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

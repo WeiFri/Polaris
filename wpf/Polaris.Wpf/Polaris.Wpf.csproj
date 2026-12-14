@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Polaris —— WPF 版（自包含 / 单文件 / 便携）
+
+    与 WinUI 3 版共用 shared\Polaris.Core（业务、模块、视图模型、配置），
+    这里只有界面层：App / MainWindow / Views / Controls / Converters / Platform。
+    版本号在根目录 Directory.Build.props 里统一声明，两个版本天然同步。
+
+    与 WinUI 3 版的已知差异：
+    - 界面是固定浅色主题（不跟随系统深色模式）；
+    - 数字输入框用普通文本框（没有 NumberBox 的上下箭头）；
+    - 「指定时间关机」用文本框输入日期与时间（没有 DatePicker / TimePicker）。
+    功能、配置格式、模块命令与 WinUI 3 版完全一致。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <!-- 1607：WPF 版可以在比 WinUI 3（最低 1809）更老的 Windows 10 上运行 -->
+    <TargetPlatformMinVersion>10.0.14393.0</TargetPlatformMinVersion>
+    <RootNamespace>SmartPCManager.Wpf</RootNamespace>
+    <AssemblyName>Polaris.Wpf</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\Assets\Polaris.ico</ApplicationIcon>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+
+    <!-- 自包含：目标机器无需预装 .NET -->
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+
+    <!-- 单文件 EXE：原生 DLL 打包进 EXE，运行时解压到 %TEMP%\.net -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\shared\Polaris.Core\Polaris.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 图标与插件目录：必须落在 EXE 同级（窗口图标、「关于」页图标、插件扫描都按 EXE 目录查找）。
+       单文件发布时必须 ExcludeFromSingleFile，否则它们只存在于 %TEMP% 解压目录。 -->
+  <ItemGroup>
+    <None Include="..\..\Assets\**\*"
+          Link="Assets\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="..\..\plugins\**\*"
+          Link="plugins\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+</Project>

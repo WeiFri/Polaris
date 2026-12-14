@@ -130,7 +130,7 @@
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel Spacing="8">
                         <TextBlock Text="怎么写插件" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="1. 新建一个 .NET 8 类库，引用宿主程序集 Polaris.dll（命名空间仍是 SmartPCManager.*）；2. 写一个类继承 SmartPCManager.Core.ModuleBase，并保留无参构造函数；3. 编译后把 DLL 放进上面的 plugins 目录；4. 打开本页的加载开关并重启程序。"
+                        <TextBlock Text="1. 新建一个 .NET 8 类库，引用共享库 Polaris.Core.dll（命名空间仍是 SmartPCManager.*）；2. 写一个类继承 SmartPCManager.Core.ModuleBase，并保留无参构造函数；3. 编译后把 DLL 放进上面的 plugins 目录；4. 打开本页的加载开关并重启程序。"
                                    Style="{StaticResource MutedTextStyle}" />
                         <TextBlock Text="完整示例见 docs\samples\StartupPlugin\，接口约定见 docs\模块扩展开发示例.md。"
                                    Style="{StaticResource MutedTextStyle}" />

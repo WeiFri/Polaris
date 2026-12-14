@@ -94,7 +94,8 @@ public sealed class SystemControlModule : ModuleBase
 
             case "run-as-admin":
             {
-                var exe = Environment.ProcessPath ?? System.Reflection.Assembly.GetEntryAssembly()?.Location ?? string.Empty;
+                // 单文件发布时程序集 Location 为空，所以只用 ProcessPath（它就是 EXE 的完整路径）
+                var exe = Environment.ProcessPath ?? string.Empty;
                 var ok = NativePower.RunAsAdministrator(exe, out var error);
                 return Task.FromResult(ok
                     ? CommandResult.Ok("已请求以管理员身份重新启动，请确认 UAC 提示")
