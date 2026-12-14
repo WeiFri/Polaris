@@ -1,12 +1,13 @@
 # Polaris 核心逻辑单元测试
 
-覆盖不依赖 WinUI 的纯逻辑：远程授权策略、LLM 客户端、DPAPI 密钥保护、AI 修复动作表与模型输出校验、
-配置管理、模块管理器与插件链路、云端客户端的传输安全与生命周期。
+覆盖不依赖界面的纯逻辑：远程授权策略、LLM 客户端、DPAPI 密钥保护、AI 修复动作表与模型输出校验、
+配置管理、模块管理器与插件链路、云端客户端的传输安全与生命周期、通用定时服务与定时任务模块。
 
-## 为什么引用宿主程序集文件而不是宿主工程
+## 为什么直接引用共享库工程
 
-宿主是 WinUI 3 工程，直接 `ProjectReference` 会把 PriGen、WindowsAppSDK 打包目标一起拉进来，测试工程编不过。
-因此本工程用 `<Reference>` 指向 `bin\Release\...\win-x64\Polaris.dll`，并在 `CheckPolarisHost` 目标里给出缺失时的明确报错。
+v1.5 起业务代码全部在共享库 `shared\Polaris.Core`（普通类库），WinUI 3 版与 WPF 版共用。
+测试工程用 `ProjectReference` 直接引用它，不再像以前那样绕开 WinUI 3 工程、
+也不用复制 WindowsAppRuntime 原生 DLL。
 
 ## 运行
 
@@ -15,13 +16,10 @@
 ```powershell
 $env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 
-# 1. 宿主（测试引用的就是它的编译产物）
-& "$env:DOTNET_ROOT\dotnet.exe" build SmartPCManager.csproj -c Release
-
-# 2. 示例插件（模块管理器测试要真的加载它）
+# 1. 示例插件（模块管理器测试要真的加载它；会连带编译共享库）
 & "$env:DOTNET_ROOT\dotnet.exe" build docs\samples\StartupPlugin\StartupPlugin.csproj -c Release
 
-# 3. 测试
+# 2. 测试
 & "$env:DOTNET_ROOT\dotnet.exe" test tests\Polaris.CoreTests\Polaris.CoreTests.csproj -c Release
 ```
 

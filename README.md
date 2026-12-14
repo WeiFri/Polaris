@@ -1,7 +1,10 @@
 # Polaris
 
-WinUI 3 + .NET 8 实现的模块化智能电脑管理工具：系统智能优化、垃圾清理、系统控制、资源限制、
-AI 诊断、云端远程管理。支持免安装便携运行（自包含单文件 EXE）。
+WinUI 3 / WPF + .NET 8 实现的模块化智能电脑管理工具：系统智能优化、垃圾清理、系统控制、资源限制、
+AI 诊断、云端远程管理、定时任务。支持免安装便携运行（自包含单文件 EXE）。
+
+v1.5 起提供两个界面版本：**WinUI 3 版**（`Polaris.exe`）与 **WPF 版**（`Polaris.Wpf.exe`）。
+业务代码全部在共享库 `shared/Polaris.Core`，两个版本的功能、配置格式与版本号完全同步。
 
 > **本项目由 MiniMax 开发。** 开发者：微周WeiChow、MiniMax。
 >
@@ -15,74 +18,86 @@ AI 诊断、云端远程管理。支持免安装便携运行（自包含单文�
 
 ```
 SmartPCManager/
-├── SmartPCManager.sln              解决方案
-├── SmartPCManager.csproj           项目文件（WinUI 3 / 自包含 / 单文件）
+├── SmartPCManager.sln              解决方案（WinUI 3 版 + WPF 版 + 共享库）
+├── Directory.Build.props           统一版本号与产品信息（两个界面版本与共享库共用）
+├── SmartPCManager.csproj           WinUI 3 版界面工程（自包含 / 单文件）
 ├── app.manifest                    应用清单（asInvoker、PerMonitorV2 DPI）
-├── App.xaml / App.xaml.cs          应用入口
-├── MainWindow.xaml / .cs           主窗口（侧边导航 + 内容区 + 主题）
+├── App.xaml / App.xaml.cs          WinUI 3 版入口
+├── MainWindow.xaml / .cs           WinUI 3 版主窗口（NavigationView + 主题）
 │
-├── Core/                           业务模块层：模块契约与调度
-│   ├── ModuleContracts.cs          IModule / ModuleBase / CommandResult / InlineProgress
-│   ├── EventBus.cs                 轻量事件总线
-│   ├── ModuleManager.cs            模块发现（内置 + 插件）、生命周期、命令分发
-│   ├── RemotePolicy.cs             远程指令授权（默认拒绝 + 参数校验 + 配置补丁白名单）
-│   └── AppPaths.cs                 便携数据锚点（EXE 真实所在目录）
+├── shared/Polaris.Core/            共享库：业务、模块、视图模型、配置（两个界面版本共用）
+│   ├── Core/                       业务模块层：模块契约与调度
+│   │   ├── ModuleContracts.cs      IModule / ModuleBase / CommandResult / InlineProgress
+│   │   ├── EventBus.cs             轻量事件总线
+│   │   ├── ModuleManager.cs        模块发现（内置 + 插件）、生命周期、命令分发
+│   │   ├── RemotePolicy.cs         远程指令授权（默认拒绝 + 参数校验 + 配置补丁白名单）
+│   │   ├── AppPaths.cs             便携数据锚点（EXE 真实所在目录）
+│   │   └── IUiPlatform.cs          界面平台抽象（UI 调度器、剪贴板）
+│   ├── Config/                     配置管理
+│   │   ├── AppConfig.cs            全部配置项（POCO）
+│   │   └── ConfigManager.cs        加载/保存/导入/导出/恢复默认/增量补丁
+│   ├── Native/                     系统 API 封装层（P/Invoke）
+│   │   ├── NativeMethods.cs        Kernel32/User32/Advapi32/PowrProf/Ntdll/Shell32 声明
+│   │   ├── NativeProcess.cs        低开销进程采样（EnumProcesses + 最小权限句柄）
+│   │   ├── NativeMemory.cs         内存状态、工作集整理（带阈值/跳过谓词）、备用列表清理
+│   │   ├── NativePower.cs          关机/重启/注销/睡眠/休眠/锁屏/提权
+│   │   ├── NativeSystem.cs         权限、CPU 时间片、磁盘空间、磁盘繁忙度
+│   │   ├── NativeVisualEffects.cs  视觉效果精简、回收站
+│   │   ├── NativeJobObject.cs      作业对象：CPU 速率硬上限（JOBOBJECT_CPU_RATE_CONTROL）
+│   │   ├── NativeProcessLimits.cs  进程优先级类、CPU 亲和性读写
+│   │   ├── NativeQos.cs            Windows QoS 限速策略（New/Remove/Get-NetQosPolicy）
+│   │   └── NativeSecret.cs         DPAPI 密钥加解密与界面脱敏
+│   ├── Services/                   业务模块层：共享服务
+│   │   ├── AppServices.cs          宿主服务定位器
+│   │   ├── LogService.cs           内存 + 文件日志
+│   │   ├── ResourceMonitorService.cs   CPU/内存/磁盘/进程实时采样
+│   │   ├── RuleEngine.cs           规则化智能决策引擎
+│   │   ├── CleanerService.cs       垃圾扫描与清理
+│   │   ├── ProcessOptimizerService.cs  进程识别与安全终止
+│   │   ├── PerformanceTweakService.cs  视觉效果 / 后台服务优化
+│   │   ├── AiDiagnosticService.cs  本地诊断 + 固定修复动作表
+│   │   ├── LlmClient.cs            OpenAI 兼容大模型客户端（API Key 经 DPAPI 加密）
+│   │   ├── DeviceIdentity.cs       设备唯一标识
+│   │   ├── CloudClient.cs          WebSocket + HTTP 轮询客户端（API Key 经 DPAPI 加密）
+│   │   ├── LimiterService.cs       资源限制：规则匹配、作业对象、优先级/亲和性、QoS 同步
+│   │   ├── ScheduleService.cs      通用定时服务（到点执行模块命令，同一动作不并发）
+│   │   └── FilePickerHelper.cs     文件选择器（unpackaged 窗口句柄绑定）
+│   ├── Modules/                    业务模块层：7 个内置功能模块
+│   │   ├── OptimizationModule.cs   模块1：AI 智能优化与清理
+│   │   ├── SystemControlModule.cs  模块2：系统控制 + 定时关机
+│   │   ├── ConfigModule.cs         模块3：配置管理
+│   │   ├── CloudModule.cs          模块4：云端远程控制
+│   │   ├── LimiterModule.cs        模块5：资源限制（CPU / 优先级 / 亲和性 / 出站带宽）
+│   │   ├── AiModule.cs             模块6：AI 诊断与修复（本地检测 + 大模型分析）
+│   │   └── SchedulerModule.cs      模块7：定时任务（资源限制 / AI 优化的定时执行）
+│   └── ViewModels/                 UI 层：视图模型（两个界面版本共用）
+│       ├── SchedulePanelViewModel.cs  「定时任务」卡片
+│       └── …                       仪表盘 / 优化清理 / AI / 资源限制 / 系统控制 / 云端 / 插件 / 设置 / 关于
 │
-├── Config/                         配置管理
-│   ├── AppConfig.cs                全部配置项（POCO）
-│   └── ConfigManager.cs            加载/保存/导入/导出/恢复默认/增量补丁
-│
-├── Native/                         系统 API 封装层（P/Invoke）
-│   ├── NativeMethods.cs            Kernel32/User32/Advapi32/PowrProf/Ntdll/Shell32 声明
-│   ├── NativeProcess.cs            低开销进程采样（EnumProcesses + 最小权限句柄）
-│   ├── NativeMemory.cs             内存状态、工作集整理（带阈值/跳过谓词）、备用列表清理
-│   ├── NativePower.cs              关机/重启/注销/睡眠/休眠/锁屏/提权
-│   ├── NativeSystem.cs             权限、CPU 时间片、磁盘空间、磁盘繁忙度
-│   ├── NativeVisualEffects.cs      视觉效果精简、回收站
-│   ├── NativeJobObject.cs          作业对象：CPU 速率硬上限（JOBOBJECT_CPU_RATE_CONTROL）
-│   ├── NativeProcessLimits.cs      进程优先级类、CPU 亲和性读写
-│   ├── NativeQos.cs                Windows QoS 限速策略（New/Remove/Get-NetQosPolicy）
-│   └── NativeSecret.cs             DPAPI 密钥加解密与界面脱敏
-│
-├── Services/                       业务模块层：共享服务
-│   ├── AppServices.cs              宿主服务定位器
-│   ├── LogService.cs               内存 + 文件日志
-│   ├── ResourceMonitorService.cs   CPU/内存/磁盘/进程实时采样
-│   ├── RuleEngine.cs               规则化智能决策引擎
-│   ├── CleanerService.cs           垃圾扫描与清理
-│   ├── ProcessOptimizerService.cs  进程识别与安全终止
-│   ├── PerformanceTweakService.cs  视觉效果 / 后台服务优化
-│   ├── AiDiagnosticService.cs      本地诊断 + 固定修复动作表
-│   ├── LlmClient.cs                OpenAI 兼容大模型客户端（API Key 经 DPAPI 加密）
-│   ├── DeviceIdentity.cs           设备唯一标识
-│   ├── CloudClient.cs              WebSocket + HTTP 轮询客户端（API Key 经 DPAPI 加密）
-│   ├── LimiterService.cs           资源限制：规则匹配、作业对象、优先级/亲和性、QoS 同步
-│   └── FilePickerHelper.cs         文件选择器（unpackaged 窗口句柄绑定）
-│
-├── Modules/                        业务模块层：6 个核心功能模块
-│   ├── OptimizationModule.cs       模块1：AI 智能优化与清理
-│   ├── SystemControlModule.cs      模块2：系统控制 + 定时任务
-│   ├── ConfigModule.cs             模块3：配置管理
-│   ├── CloudModule.cs              模块4：云端远程控制
-│   ├── LimiterModule.cs            模块5：资源限制（CPU / 优先级 / 亲和性 / 出站带宽）
-│   └── AiModule.cs                 模块6：AI 诊断与修复（本地检测 + 大模型分析）
-│
-├── ViewModels/                     UI 层：视图模型
-├── Views/                          UI 层：页面（XAML + 后台逻辑）
+├── Views/                          WinUI 3 版页面（XAML + 后台逻辑）
 │   ├── DashboardPage / OptimizePage / AiPage / LimiterPage
 │   ├── SystemControlPage / CloudPage / PluginsPage / SettingsPage / AboutPage
 │   └── Sparkline.xaml / .cs        迷你趋势曲线控件（环形缓冲 + Polyline）
-├── Converters/                     UI 层：值转换器
-│   ├── BoolToVisibilityConverter.cs
-│   ├── LogLevelToBrushConverter.cs
-│   └── SeverityToBrushConverter.cs
-├── Assets/                         应用图标（Polaris.ico 窗口/任务栏，Polaris.png 关于页）
+├── Converters/                     WinUI 3 版值转换器
+├── Platform/                       WinUI 3 版平台注入（WinUiDispatcher / WinRtClipboard）
+├── Assets/                         应用图标（Polaris.ico 窗口/任务栏，Polaris.png 关于页；两个版本共用）
+│
+├── wpf/Polaris.Wpf/                WPF 版界面工程（与 WinUI 3 版功能、版本同步）
+│   ├── Polaris.Wpf.csproj          自包含 / 单文件 / win-x64
+│   ├── App.xaml / App.xaml.cs      入口
+│   ├── MainWindow.xaml / .cs       主窗口（左侧列表导航 + 内容区）
+│   ├── Views/                      9 个页面（UserControl）
+│   ├── Controls/                   Spacing（WinUI 间距语义）、Sparkline
+│   ├── Converters/                 WPF 值转换器
+│   ├── Platform/                   WPF 平台注入（WpfDispatcher / WpfClipboard）
+│   └── Dialogs/                    ConfirmDialog（替代 ContentDialog）
+│
 ├── tools/                          开发辅助脚本
 │   ├── make-icon.ps1               由 PNG 生成多尺寸 ICO
 │   ├── uia-helper.ps1              界面自动化辅助
 │   ├── cloud-test-server.js        零依赖云端测试服务端（WebSocket + 轮询 + /admin/*）
 │   └── llm-test-server.js          本地 OpenAI 兼容模拟服务（联调 AI 用，不需要真实 API Key）
-├── tests/Polaris.CoreTests/        核心逻辑单元测试（xunit，312 个用例）
+├── tests/Polaris.CoreTests/        核心逻辑单元测试（xunit，343 个用例）
 ├── plugins/                        外部插件目录（运行时自动扫描 *.dll）
 └── docs/
     ├── 部署与发布说明.md
@@ -105,7 +120,10 @@ UI 层（Views / ViewModels）
 
 UI 不直接引用任何模块实现类，模块之间也不互相引用（跨模块调用走 `ModuleContext.Dispatch`）。
 
-## 六个核心模块与命令
+v1.5 起 UI 层有两套实现（WinUI 3 与 WPF），都只通过 `ModuleManager.DispatchAsync` 调用能力；
+业务模块层与系统 API 封装层是同一份代码（`shared/Polaris.Core`），所以两个版本的功能天然一致。
+
+## 七个内置模块与命令
 
 | 模块 Id | 名称 | 命令 |
 | --- | --- | --- |
@@ -115,10 +133,14 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 | `cloud` | 云端远程控制 | connect / disconnect / status / send-status-now / set-server |
 | `limiter` | 资源限制 | list-rules / add-rule / remove-rule / toggle-rule / apply-now / resolve-domain / set-qos-enabled / remove-all-qos / release-all |
 | `ai` | AI 诊断与修复 | diagnose / analyze / list-actions / fix / test-connection |
+| `scheduler` | 定时任务 | list / catalog / add / remove / toggle / run-now |
 
 ## 运行
 
 - 编译与发布见 `docs/部署与发布说明.md`
+- 便携使用：把发布包解压到任意可写目录，双击 `Polaris.exe`（WinUI 3 版）或 `Polaris.Wpf.exe`（WPF 版）即可；
+  `Assets/` 与 `plugins/` 必须与 EXE 同级
+- 两个版本共用同一个单实例互斥量，同一时间只能运行一个
 - 首次运行会在 EXE 同级目录生成 `config.json`、`logs/`、`device.id`
 - 需要管理员权限的能力（清理 Windows 更新缓存、停止服务、清理备用内存列表）会自动降级并在界面提示，
   可在「系统控制」页点击「以管理员身份重启本程序」
@@ -130,11 +152,9 @@ UI 不直接引用任何模块实现类，模块之间也不互相引用（跨�
 ```powershell
 $env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 
-# 1. 宿主（测试引用的是它的编译产物 bin\Release\...\win-x64\Polaris.dll）
-& "$env:DOTNET_ROOT\dotnet.exe" build SmartPCManager.csproj -c Release
-# 2. 示例插件（模块管理器测试会真的加载它）
+# 1. 示例插件（模块管理器测试会真的加载它；会连带编译共享库）
 & "$env:DOTNET_ROOT\dotnet.exe" build docs\samples\StartupPlugin\StartupPlugin.csproj -c Release
-# 3. 跑测试
+# 2. 跑测试（直接引用共享库工程，不需要先编译界面工程）
 & "$env:DOTNET_ROOT\dotnet.exe" test tests\Polaris.CoreTests\Polaris.CoreTests.csproj -c Release
 ```
 
@@ -148,11 +168,62 @@ $env:DOTNET_ROOT = "$env:USERPROFILE\.dotnet"
 | `ConfigManagerTests` | 默认值、原子写入、损坏恢复、取值校验、补丁合并、API Key 永不落明文 |
 | `ModuleManagerTests` | 插件只读扫描、发现与实例化、注册去重、初始化、命令分发 |
 | `CloudClientTests` | 明文远程地址被拒绝且不重试、显式放行留痕、启停并发、停止不挂起 |
+| `ScheduleServiceTests` | 定时服务：每日/单次时间计算、过去的时间不再执行、同一动作不并发、白名单校验、模块增删启停往返、云端不能调用或改写定时动作 |
+| `PerformanceTweakServiceTests` | 后台服务优化：非管理员下逐项计为失败、去重与空名忽略、不触碰受保护服务 |
 | `AppPathsTests` | 便携数据锚点指向真实 EXE 目录 |
 
 测试不联网、不需要真实 API Key、不需要管理员权限（LLM 与 HTTP 相关用例使用本地 `StubLlmServer`）。
 界面与端到端联调脚本（插件、AI、WebSocket、发布冒烟）在开发时用 PowerShell + UIAutomation 驱动真实应用完成，
 测试服务端见 `tools/`。
+
+## 两个界面版本（v1.5）
+
+| | WinUI 3 版 | WPF 版 |
+| --- | --- | --- |
+| 工程 | `SmartPCManager.csproj` | `wpf\Polaris.Wpf\Polaris.Wpf.csproj` |
+| EXE | `Polaris.exe` | `Polaris.Wpf.exe` |
+| 界面 | NavigationView + WinUI 3 控件，跟随系统深浅色 | 左侧列表导航 + WPF 控件，固定浅色主题 |
+| 编译依赖 | .NET 8 SDK + Windows App SDK 1.6 | 仅 .NET 8 SDK |
+| 最低系统 | Windows 10 1809（10.0.17763） | 工程声明 Windows 10 1607（10.0.14393），未在旧系统实测 |
+
+- 两个版本共用 `shared/Polaris.Core`（业务、模块、视图模型、配置），版本号只在 `Directory.Build.props` 里写一次。
+- 功能、配置格式、模块命令一致；WPF 版与 WinUI 3 版的差别只在界面层：
+  固定浅色主题、数字输入用普通文本框、「指定时间关机」用文本框输入日期与时间。
+- 两个版本共用同一个单实例互斥量，同一时间只能运行一个；放在同一个目录里会共用 `config.json`。
+- 插件契约程序集由 `Polaris.dll` 变为 `Polaris.Core.dll`（破坏性变更）：v1.4 及更早编译的插件需要重新编译，
+  见 `docs/模块扩展开发示例.md`。
+
+## 定时任务（v1.5）
+
+「资源限制」页与「优化清理」页各新增一张「定时任务」卡片，底层是 `scheduler` 模块与通用定时服务
+（`ScheduleService`）。两个界面版本用的是同一份视图模型与配置。
+
+| 可定时动作 | 实际命令 | 需要管理员 |
+| --- | --- | --- |
+| 一键优化 | `optimization/optimize` | 否 |
+| 扫描并清理垃圾 | `optimization/clean` | 否 |
+| 释放内存 | `optimization/release-memory` | 否 |
+| 优化后台进程 | `optimization/optimize-processes` | 否 |
+| 重新同步限速规则 | `limiter/apply-now` | 是 |
+| 解除全部限制 | `limiter/release-all` | 是 |
+| 启用规则 / 停用规则 | `limiter/toggle-rule`（需指定规则） | 是 |
+
+- 模式：**每天定点**（`HH:mm`）或**指定时间点**（只执行一次）。
+- 程序需要保持运行；到点时如果同一个动作上一次还没跑完，会跳过这一次并记日志。
+- 等待按最多 1 分钟一段重新计算，系统时间被改动（夏令时、手动校时）后不会等到第二天才纠正。
+- 只能定时上表里的动作：导入的旧配置同样要过白名单，不合法的动作只记日志、不计时。
+- 云端不能新增、修改或触发定时动作（`scheduler` 不在远程白名单里，配置补丁也拒绝 `scheduledActions`）。
+- 定时动作保存在 `config.json` 的 `ScheduledActions` 里。
+
+## 最低系统要求
+
+| 版本 | 最低系统 | 架构 | 实测情况 |
+| --- | --- | --- | --- |
+| WinUI 3 版 | Windows 10 1809（10.0.17763） | x64 / x86 / ARM64 | 在 Windows 11 上实测 |
+| WPF 版 | 工程声明 Windows 10 1607（10.0.14393） | x64 | 只在 Windows 11 上实测，Windows 10 未实测 |
+
+两个版本都是自包含单文件 EXE，目标机器无需预装 .NET；Windows 11 全版本支持。
+需要管理员权限的能力见「需要管理员权限的能力：失败时如实上报」。
 
 ## 自身资源占用优化（v1.1）
 
