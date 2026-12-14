@@ -15,9 +15,13 @@ namespace SmartPCManager.Modules;
 /// <param name="Command">目标命令。</param>
 /// <param name="Display">界面显示名。</param>
 /// <param name="RequiresAdmin">是否需要管理员权限才能生效。</param>
-/// <param name="NeedsRuleId">是否必须指定一条资源限制规则。</param>
+/// <param name="ToggleEnabled">非空表示这是"启用/停用某条规则"动作，值为要写入的 enabled。</param>
 public sealed record SchedulableAction(
-    string ModuleId, string Command, string Display, bool RequiresAdmin, bool NeedsRuleId);
+    string ModuleId, string Command, string Display, bool RequiresAdmin, bool? ToggleEnabled = null)
+{
+    /// <summary>是否必须指定一条资源限制规则。</summary>
+    public bool NeedsRuleId => ToggleEnabled.HasValue;
+}
 
 /// <summary>
 /// 定时任务模块：到点自动执行「资源限制」与「AI 优化」的预设动作。
@@ -41,14 +45,14 @@ public sealed class SchedulerModule : ModuleBase
     /// <summary>可被定时的动作白名单。</summary>
     public static IReadOnlyList<SchedulableAction> Catalog { get; } = new[]
     {
-        new SchedulableAction("optimization", "optimize", "一键优化", false, false),
-        new SchedulableAction("optimization", "clean", "扫描并清理垃圾", false, false),
-        new SchedulableAction("optimization", "release-memory", "释放内存", false, false),
-        new SchedulableAction("optimization", "optimize-processes", "优化后台进程", false, false),
-        new SchedulableAction("limiter", "apply-now", "重新同步限速规则", true, false),
-        new SchedulableAction("limiter", "release-all", "解除全部限制", true, false),
-        new SchedulableAction("limiter", "toggle-rule", "启用规则", true, true),
-        new SchedulableAction("limiter", "toggle-rule", "停用规则", true, true)
+        new SchedulableAction("optimization", "optimize", "一键优化", false),
+        new SchedulableAction("optimization", "clean", "扫描并清理垃圾", false),
+        new SchedulableAction("optimization", "release-memory", "释放内存", false),
+        new SchedulableAction("optimization", "optimize-processes", "优化后台进程", false),
+        new SchedulableAction("limiter", "apply-now", "重新同步限速规则", true),
+        new SchedulableAction("limiter", "release-all", "解除全部限制", true),
+        new SchedulableAction("limiter", "toggle-rule", "启用规则", true, ToggleEnabled: true),
+        new SchedulableAction("limiter", "toggle-rule", "停用规则", true, ToggleEnabled: false)
     };
 
     public override IReadOnlyList<ModuleCommand> GetCommands() => new[]
@@ -293,7 +297,7 @@ public sealed class SchedulerModule : ModuleBase
 
         return Context.Config.ScheduledActions
             .Select(a => new ScheduledActionSnapshot(
-                a.Id, a.Name, a.ModuleId, a.Command, a.Mode, a.DailyTime, a.OnceAt, a.Enabled,
+                a.Id, a.Name, a.ModuleId, a.Command, a.Mode, a.DailyTime, a.OnceAt, a.Enabled, a.ArgsJson,
                 a.Enabled && nextRuns.TryGetValue(a.Id, out var next) ? next : null))
             .ToList();
     }

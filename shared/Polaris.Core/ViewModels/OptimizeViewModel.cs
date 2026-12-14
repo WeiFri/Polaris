@@ -76,6 +76,9 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
     public ObservableCollection<ScanResultItem> ScanResults { get; } = new();
     public ObservableCollection<string> OperationLogs { get; } = new();
 
+    /// <summary>「定时任务」卡片（只显示 AI 优化相关的定时动作）。</summary>
+    public SchedulePanelViewModel Schedule { get; }
+
     public bool IsBusy
     {
         get => _isBusy;
@@ -174,6 +177,8 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
             StatusMessage = r.Message;
             IsIndeterminate = false;
         }));
+
+        Schedule = new SchedulePanelViewModel("optimization");
 
         LoadFromConfig();
     }

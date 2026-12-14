@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,9 @@ public sealed class LimiterViewModel : ObservableObject
     private bool _isBusy;
 
     public ObservableCollection<LimiterRuleStatus> Rules { get; } = new();
+
+    /// <summary>「定时任务」卡片（只显示资源限制相关的定时动作）。</summary>
+    public SchedulePanelViewModel Schedule { get; }
 
     public IReadOnlyList<string> TargetTypes { get; } = new[] { "进程", "网站" };
     public IReadOnlyList<string> PriorityOptions { get; } = new[] { "不调整", "正常", "低于正常", "空闲" };
@@ -142,6 +146,9 @@ public sealed class LimiterViewModel : ObservableObject
         RemoveAllQosCommand = new RelayCommand(async () => await RemoveAllQosAsync());
         ReleaseAllCommand = new RelayCommand(async () => await ReleaseAllAsync());
 
+        Schedule = new SchedulePanelViewModel("limiter",
+            () => Rules.Select(r => new RuleOption(r.RuleId, r.Name)).ToList());
+
         var config = AppServices.Config?.Current;
         if (config != null)
         {
@@ -163,6 +170,7 @@ public sealed class LimiterViewModel : ObservableObject
             Rules.Clear();
             foreach (var status in list) Rules.Add(status);
             OnPropertyChanged(nameof(HasRules));
+            Schedule.RefreshRules();
         }
     }
 

@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:SmartPCManager.ViewModels">
 
-    <Grid Padding="24">
+    <Grid x:Name="Root" Padding="24">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="16" MaxWidth="1400" HorizontalAlignment="Center">
 
@@ -184,6 +184,75 @@
                         <ListView ItemsSource="{Binding OperationLogs}"
                                   MaxHeight="200"
                                   Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 定时任务 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="定时任务" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+                            <Button Content="刷新" Command="{Binding Schedule.RefreshCommand}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="到点自动执行优化动作（按「优化参数」与已勾选的清理项执行）。程序需要保持运行；同一个动作上一次没跑完时会跳过这一次。"
+                                   Style="{StaticResource MutedTextStyle}" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ComboBox Header="动作" Width="220"
+                                      ItemsSource="{Binding Schedule.Actions}"
+                                      DisplayMemberPath="Display"
+                                      SelectedIndex="{Binding Schedule.ActionIndex, Mode=TwoWay}" />
+                            <ComboBox Header="周期" Width="140"
+                                      ItemsSource="{Binding Schedule.Modes}"
+                                      SelectedIndex="{Binding Schedule.ModeIndex, Mode=TwoWay}" />
+                            <TextBox Header="时间（HH:mm）" Width="130"
+                                     Text="{Binding Schedule.TimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox Header="日期（yyyy-MM-dd）" Width="170"
+                                     Text="{Binding Schedule.DateText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     Visibility="{Binding Schedule.IsOnce, Converter={StaticResource BoolToVisibility}}" />
+                            <Button Content="添加定时"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Command="{Binding Schedule.AddCommand}"
+                                    VerticalAlignment="Bottom" />
+                        </StackPanel>
+
+                        <TextBlock Text="暂无定时任务。" Opacity="0.6"
+                                   Visibility="{Binding Schedule.HasItems, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListView ItemsSource="{Binding Schedule.Items}" MaxHeight="300"
+                                  Visibility="{Binding Schedule.HasItems, Converter={StaticResource BoolToVisibility}}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Padding="0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding ActionText}" FontSize="12" Opacity="0.8" />
+                                            <TextBlock Text="{Binding ScheduleText}" FontSize="12" Opacity="0.8" />
+                                            <TextBlock Text="{Binding NextRunText}" FontSize="12" Opacity="0.7" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="1" Content="立即执行" Margin="12,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.RunNowCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Grid.Column="2" Content="{Binding ToggleText}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.ToggleCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Grid.Column="3" Content="删除" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Command="{Binding DataContext.Schedule.RemoveCommand, ElementName=Root}"
+                                                CommandParameter="{Binding}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+
+                        <TextBlock Text="{Binding Schedule.StatusMessage}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Border>
 

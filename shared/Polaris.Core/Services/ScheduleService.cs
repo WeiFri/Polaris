@@ -16,7 +16,7 @@ public sealed record ScheduledActionTriggeredEvent(
 /// <summary>一条定时动作的运行快照（配置 + 下次执行时间）。</summary>
 public sealed record ScheduledActionSnapshot(
     string Id, string Name, string ModuleId, string Command, string Mode, string DailyTime,
-    DateTime? OnceAt, bool Enabled, DateTime? NextRun);
+    DateTime? OnceAt, bool Enabled, string ArgsJson, DateTime? NextRun);
 
 /// <summary>
 /// 通用定时服务：按配置在进程内定时调用模块命令。
@@ -284,7 +284,7 @@ public sealed class ScheduleService : IDisposable
         {
             var d = Definition;
             return new ScheduledActionSnapshot(
-                d.Id, d.Name, d.ModuleId, d.Command, d.Mode, d.DailyTime, d.OnceAt, d.Enabled, NextRun);
+                d.Id, d.Name, d.ModuleId, d.Command, d.Mode, d.DailyTime, d.OnceAt, d.Enabled, d.ArgsJson, NextRun);
         }
     }
 }

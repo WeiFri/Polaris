@@ -28,6 +28,10 @@ public sealed partial class LimiterPage : Page
         Loaded += async (_, _) =>
         {
             await _viewModel.RefreshAsync();
+
+            try { await _viewModel.Schedule.RefreshAsync(); }
+            catch { /* 定时任务读取失败不影响使用 */ }
+
             _refreshTimer.Start();
         };
 

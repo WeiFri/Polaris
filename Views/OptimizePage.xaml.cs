@@ -19,6 +19,12 @@ public sealed partial class OptimizePage : Page
         // 视图模型不能直接弹对话框，确认逻辑由页面提供
         _viewModel.ConfirmCleanAsync = ConfirmCleanAsync;
 
+        Loaded += async (_, _) =>
+        {
+            try { await _viewModel.Schedule.RefreshAsync(); }
+            catch { /* 定时任务读取失败不影响使用 */ }
+        };
+
         Unloaded += (_, _) => _viewModel.Dispose();
     }
 
