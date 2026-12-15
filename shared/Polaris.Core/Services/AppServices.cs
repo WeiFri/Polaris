@@ -40,6 +40,14 @@ public static class AppServices
 
     private static CancellationTokenSource? _shutdownCts;
     private static Mutex? _instanceMutex;
+    private static EventWaitHandle? _showWindowEvent;
+    private static int _shutdownStarted;
+
+    /// <summary>已有实例收到"显示主窗口"请求时触发（在后台线程上，界面层负责切回界面线程）。</summary>
+    public static event Action? ShowWindowRequested;
+
+    /// <summary>通知已有实例显示主窗口用的命名事件（与单实例互斥量同在 Local\ 命名空间）。</summary>
+    private const string ShowWindowEventName = @"Local\Polaris.ShowWindow";
 
     /// <summary>
     /// 重启标记文件：旧进程在拉起新进程前写入，新进程据此得知"旧实例正在退出"，
@@ -50,6 +58,9 @@ public static class AppServices
     /// <summary>
     /// 确保只有一个实例在运行：两个实例会争抢 config.json、重复下发 QoS 限速策略，
     /// 也会让云端出现两份设备会话。检查失败时放行，不阻塞启动。
+    ///
+    /// 已有实例在运行时，重复双击 EXE 不会弹第二个窗口，而是通知已有实例把主窗口显示出来
+    /// （窗口可能关着、程序仍在后台运行）。
     /// </summary>
     public static bool EnsureSingleInstance()
     {
@@ -67,6 +78,7 @@ public static class AppServices
                 {
                     _instanceMutex = mutex;
                     TryDeleteRestartMarker();
+                    StartShowWindowListener();
                     return true;
                 }
 
@@ -76,6 +88,7 @@ public static class AppServices
                 {
                     // 标记无论如何都要清掉，否则以后每次启动都会白等 8 秒
                     TryDeleteRestartMarker();
+                    SignalRunningInstance();
                     return false;
                 }
 
@@ -89,8 +102,73 @@ public static class AppServices
         }
     }
 
+    /// <summary>创建命名事件并启动后台线程：收到信号就通知界面层显示主窗口。</summary>
+    private static void StartShowWindowListener()
+    {
+        try
+        {
+            _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+
+            var waiter = new Thread(() =>
+            {
+                try
+                {
+                    while (_showWindowEvent != null && _showWindowEvent.WaitOne())
+                    {
+                        try
+                        {
+                            ShowWindowRequested?.Invoke();
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error("App", "显示主窗口失败", ex);
+                        }
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // 程序正在退出
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("App", $"等待显示窗口请求失败：{ex.Message}");
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "Polaris.ShowWindow"
+            };
+
+            waiter.Start();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("App", $"无法创建窗口唤醒事件（{ex.Message}），重复启动时不会唤醒已有窗口");
+        }
+    }
+
+    /// <summary>通知已在运行的实例显示主窗口（重复双击 EXE 时调用）。</summary>
+    public static void SignalRunningInstance()
+    {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(ShowWindowEventName, out var handle))
+            {
+                using (handle)
+                {
+                    handle.Set();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("App", $"无法通知已有实例显示窗口：{ex.Message}");
+        }
+    }
+
     /// <summary>
-    /// 准备重启：写入标记并拉起新进程。调用方随后应退出当前进程（Application.Current.Exit）。
+    /// 准备重启：写入标记并拉起新进程。调用方随后应退出当前进程
+    /// （WinUI / WPF 界面工程的 App.ExitApp()）。
     /// </summary>
     public static bool PrepareRestart(out string error)
     {
@@ -211,8 +289,11 @@ public static class AppServices
         dispatcher.TryEnqueue(() => action());
     }
 
+    /// <summary>停止全部模块并释放资源；可重复调用（窗口关闭与退出命令可能都会触发）。</summary>
     public static void Shutdown()
     {
+        if (Interlocked.Exchange(ref _shutdownStarted, 1) != 0) return;
+
         try { _shutdownCts?.Cancel(); } catch { /* 忽略 */ }
 
         try
@@ -225,6 +306,18 @@ public static class AppServices
         }
 
         try { Monitor?.Dispose(); } catch { /* 忽略 */ }
+
+        try
+        {
+            _showWindowEvent?.Dispose();
+        }
+        catch
+        {
+            // 忽略
+        }
+
+        _showWindowEvent = null;
+
         Log.Info("App", "程序已退出");
     }
 

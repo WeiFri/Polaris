@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,15 @@ namespace SmartPCManager.Wpf;
 /// </summary>
 public partial class MainWindow : Window
 {
+    private bool _allowClose;
+
+    /// <summary>
+    /// 关闭窗口时是否只隐藏窗口。
+    /// 有托盘图标时为 true：窗口隐藏后程序继续在后台运行，只能从托盘菜单退出。
+    /// 托盘创建失败时为 false：关闭窗口即退出，否则窗口再也找不回来。
+    /// </summary>
+    public bool CloseToTray { get; set; }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -24,13 +34,41 @@ public partial class MainWindow : Window
         AppServices.UiDispatcher = new WpfDispatcher(Dispatcher);
         AppServices.Clipboard = new WpfClipboard();
 
-        Closed += (_, _) => AppServices.Shutdown();
+        Closing += OnClosing;
 
         TryApplyIcon();
 
         // 选中第一项触发 SelectionChanged → 打开仪表盘。
         // 不能在 XAML 里写 IsSelected="True"：那时页面容器还没创建，事件会先于它触发。
         NavList.SelectedIndex = 0;
+    }
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_allowClose || !CloseToTray || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        // 关闭按钮只隐藏窗口：程序继续在后台运行（定时任务照常执行），从托盘菜单退出
+        e.Cancel = true;
+        Hide();
+    }
+
+    /// <summary>放行窗口关闭（退出程序、注销 / 关机）。</summary>
+    public void AllowClose() => _allowClose = true;
+
+    /// <summary>显示主窗口（托盘左键、重复启动时唤醒）。</summary>
+    public void ShowMainWindow()
+    {
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+        Activate();
+    }
+
+    /// <summary>真正关闭窗口并退出程序（托盘菜单「退出 Polaris」）。</summary>
+    public void RequestExit()
+    {
+        _allowClose = true;
+        Close();
     }
 
     protected override void OnSourceInitialized(EventArgs e)

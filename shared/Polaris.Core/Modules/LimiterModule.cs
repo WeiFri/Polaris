@@ -85,7 +85,7 @@ public sealed class LimiterModule : ModuleBase
         {
             try
             {
-                _service?.ApplyAll(config, ct);
+                _service?.ApplyAll(config, ct, force: true);
             }
             catch (OperationCanceledException)
             {
@@ -152,7 +152,7 @@ public sealed class LimiterModule : ModuleBase
             "toggle-rule" => await RunAsync(() => ToggleRule(args), ct).ConfigureAwait(false),
             "apply-now" => await RunAsync(() =>
             {
-                service.ApplyAll(Context.Config, ct);
+                service.ApplyAll(Context.Config, ct, force: true);
                 return CommandResult.Ok("已立即套用规则");
             }, ct).ConfigureAwait(false),
             "resolve-domain" => await RunAsync(() => ResolveDomainCommand(args), ct).ConfigureAwait(false),
@@ -194,10 +194,20 @@ public sealed class LimiterModule : ModuleBase
         var domain = GetString(args, "domain");
         if (string.IsNullOrWhiteSpace(domain)) return CommandResult.Fail("需要 domain 参数");
 
-        var ips = LimiterService.ResolveDomain(domain.Trim());
-        return ips.Count == 0
-            ? CommandResult.Fail($"无法解析域名 {domain}")
-            : CommandResult.Ok($"解析到 {ips.Count} 个地址", ips);
+        var ips = LimiterService.ResolveTargets(domain.Trim(), out var rejected);
+
+        if (ips.Count == 0)
+        {
+            return CommandResult.Fail(rejected.Count == 0
+                ? $"无法解析域名 {domain}"
+                : $"域名 {domain} 只解析到不能作为限速目标的地址（{string.Join(", ", rejected)}）");
+        }
+
+        var note = rejected.Count == 0
+            ? $"解析到 {ips.Count} 个地址"
+            : $"解析到 {ips.Count} 个地址（另有 {rejected.Count} 个不能作为限速目标，已剔除：{string.Join(", ", rejected)}）";
+
+        return CommandResult.Ok(note, ips);
     }
 
     private CommandResult AddRule(JsonElement? args)
@@ -259,7 +269,7 @@ public sealed class LimiterModule : ModuleBase
         edited.Limiter.Rules.Add(rule);
         Context.ConfigManager.Replace(edited, "新增资源限制规则");
 
-        _service!.ApplyAll(Context.Config, CancellationToken.None);
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
         // 规则已保存，但带宽限制可能没真正生效（QoS 没开 / 没有管理员权限 / 系统拒绝写入策略）
         var qosNote = DescribeQosOutcome(Context.Config, rule);
@@ -279,7 +289,7 @@ public sealed class LimiterModule : ModuleBase
         if (removed == 0) return CommandResult.Fail("未找到对应规则");
 
         Context.ConfigManager.Replace(edited, "删除资源限制规则");
-        _service!.ApplyAll(Context.Config, CancellationToken.None);
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
         return CommandResult.Ok("已删除规则并解除其限制");
     }
@@ -298,7 +308,7 @@ public sealed class LimiterModule : ModuleBase
 
         rule.Enabled = enabled;
         Context.ConfigManager.Replace(edited, enabled ? "启用资源限制规则" : "停用资源限制规则");
-        _service!.ApplyAll(Context.Config, CancellationToken.None);
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
         return CommandResult.Ok(enabled ? $"已启用规则：{rule.Name}" : $"已停用规则：{rule.Name}");
     }
@@ -314,7 +324,7 @@ public sealed class LimiterModule : ModuleBase
         edited.Limiter.QosEnabled = enabled;
         Context.ConfigManager.Replace(edited, enabled ? "已开启 QoS 带宽限速" : "已关闭 QoS 带宽限速");
 
-        _service!.ApplyAll(Context.Config, CancellationToken.None);
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
         if (!enabled) return CommandResult.Ok("已关闭 QoS 带宽限速，并移除本程序创建的策略");
 

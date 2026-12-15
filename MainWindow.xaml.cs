@@ -22,6 +22,16 @@ public sealed partial class MainWindow : Window
     private bool _taskbarIconApplied;
     private DispatcherQueueTimer? _iconTimer;
 
+    private AppWindow? _appWindow;
+    private bool _allowClose;
+
+    /// <summary>
+    /// 关闭窗口时是否只隐藏窗口。
+    /// 有托盘图标时为 true：窗口隐藏后程序继续在后台运行，只能从托盘菜单退出。
+    /// 托盘创建失败时为 false：关闭窗口即退出，否则窗口再也找不回来。
+    /// </summary>
+    public bool CloseToTray { get; set; }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -39,6 +49,7 @@ public sealed partial class MainWindow : Window
         }
 
         ApplyWindowIcon();
+        HookClosing();
         Activated += OnWindowFirstActivated;
 
         ApplyTheme();
@@ -47,6 +58,62 @@ public sealed partial class MainWindow : Window
         {
             AppServices.Config.ConfigChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplyTheme);
         }
+    }
+
+    /// <summary>接管窗口关闭事件（AppWindow.Closing），让关闭按钮变成"隐藏到托盘"。</summary>
+    private void HookClosing()
+    {
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
+            _appWindow = AppWindow.GetFromWindowId(windowId);
+
+            if (_appWindow != null) _appWindow.Closing += OnAppWindowClosing;
+        }
+        catch (Exception ex)
+        {
+            AppServices.Log.Warn("MainWindow", $"无法接管窗口关闭事件：{ex.Message}（关闭窗口将直接退出）");
+        }
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowClose || !CloseToTray) return;
+
+        // 关闭按钮只隐藏窗口：程序继续在后台运行（定时任务照常执行），从托盘菜单退出
+        args.Cancel = true;
+        sender.Hide();
+    }
+
+    /// <summary>显示主窗口（托盘左键、重复启动时唤醒）。</summary>
+    public void ShowMainWindow()
+    {
+        try
+        {
+            if (_appWindow != null)
+            {
+                _appWindow.Show();
+
+                if (_appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                {
+                    presenter.Restore();
+                }
+            }
+
+            Activate();
+        }
+        catch (Exception ex)
+        {
+            AppServices.Log.Warn("MainWindow", $"显示主窗口失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>真正关闭窗口并退出程序（托盘菜单「退出 Polaris」）。</summary>
+    public void RequestExit()
+    {
+        _allowClose = true;
+        Close();
     }
 
     /// <summary>

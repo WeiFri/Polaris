@@ -54,7 +54,8 @@ public sealed class LimiterService : IDisposable
     public LimiterService(ILogSink log) => _log = log;
 
     /// <summary>把全部规则套用到当前进程；新启动的进程由定时扫描补上。</summary>
-    public void ApplyAll(AppConfig config, CancellationToken ct)
+    /// <param name="force">为 true 时忽略"创建失败后的退避等待"（用户手动应用、改配置时用）。</param>
+    public void ApplyAll(AppConfig config, CancellationToken ct, bool force = false)
     {
         var rules = config.Limiter.Rules;
 
@@ -109,7 +110,7 @@ public sealed class LimiterService : IDisposable
         }
 
         // 3) 同步 QoS 带宽策略
-        SyncQosPolicies(config);
+        SyncQosPolicies(config, force);
     }
 
     private void ApplyToProcess(LimitRuleDefinition rule, int pid)
@@ -177,7 +178,7 @@ public sealed class LimiterService : IDisposable
     }
 
     /// <summary>同步 QoS 策略：按当前配置创建/更新/删除本程序创建的策略。</summary>
-    private void SyncQosPolicies(AppConfig config)
+    private void SyncQosPolicies(AppConfig config, bool force)
     {
         var limiter = config.Limiter;
 
@@ -203,6 +204,16 @@ public sealed class LimiterService : IDisposable
 
                 var signature = BuildSignature(rule);
 
+                // 上一次创建失败且规则没变：等退避时间过了再试，
+                // 否则每 5 秒都会为同一条失败规则启动好几次 PowerShell（配置改动或手动应用时不受限制）
+                if (!force
+                    && runtime.NextAttemptTime is { } retryAt
+                    && DateTime.UtcNow < retryAt
+                    && runtime.FailedSignature == signature)
+                {
+                    continue;
+                }
+
                 // 网站规则的远端 IP 可能随 CDN 变化，每 10 分钟重新解析一次
                 var needResolve = rule.TargetType == "website"
                                   && (runtime.LastResolveTime == null
@@ -219,6 +230,17 @@ public sealed class LimiterService : IDisposable
                 runtime.QosStore = result.Store;
                 runtime.QosState = result.Success ? DescribeQosState(result.Store) : $"失败：{result.Message}";
                 runtime.LastError = result.Success ? null : result.Message;
+
+                if (result.Success)
+                {
+                    runtime.NextAttemptTime = null;
+                    runtime.FailedSignature = null;
+                }
+                else
+                {
+                    runtime.NextAttemptTime = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+                    runtime.FailedSignature = signature;
+                }
             }
         }
     }
@@ -238,10 +260,13 @@ public sealed class LimiterService : IDisposable
     /// <summary>
     /// 网站规则：把域名解析成 IPv4 后，**每个地址建一条策略**
     /// （New-NetQosPolicy 的 -IPDstPrefixMatchCondition 只接受单个字符串）。
+    ///
+    /// 只用能作为限速目标的地址：解析到 0.0.0.0、回环、链路本地、组播地址时
+    /// （被代理 / DNS 拦截的域名常返回 0.0.0.0）跳过，否则一条策略就会限死整机出站流量。
     /// </summary>
     private static QosResult CreateWebsitePolicies(LimitRuleDefinition rule, RuleRuntime runtime, long bitsPerSecond)
     {
-        var ips = ResolveDomain(rule.Domain);
+        var ips = ResolveTargets(rule.Domain, out var rejected);
         runtime.LastResolveTime = DateTime.UtcNow;
 
         if (ips.Count == 0)
@@ -249,7 +274,10 @@ public sealed class LimiterService : IDisposable
             RemoveQosForRuntime(runtime);
             runtime.QosSignature = null;
             runtime.ResolvedIps = ips;
-            return new QosResult(false, $"无法解析域名 {rule.Domain}");
+
+            return new QosResult(false, rejected.Count == 0
+                ? $"无法解析域名 {rule.Domain}"
+                : $"域名 {rule.Domain} 只解析到不能作为限速目标的地址（{string.Join(", ", rejected)}），未创建任何策略");
         }
 
         // 地址集合没变、策略也都在：不必重建（避免每轮都调 PowerShell）
@@ -386,6 +414,25 @@ public sealed class LimiterService : IDisposable
         {
             return Array.Empty<string>();
         }
+    }
+
+    /// <summary>
+    /// 解析域名里能作为限速目标的 IPv4 地址；不能用的地址（未指定 / 回环 / 链路本地 / 组播）放进
+    /// <paramref name="rejected"/>。
+    /// </summary>
+    public static IReadOnlyList<string> ResolveTargets(string domain, out IReadOnlyList<string> rejected)
+    {
+        var usable = new List<string>();
+        var skipped = new List<string>();
+
+        foreach (var ip in ResolveDomain(domain))
+        {
+            if (NativeQos.IsSafeRemoteAddress(ip)) usable.Add(ip);
+            else skipped.Add(ip);
+        }
+
+        rejected = skipped;
+        return usable;
     }
 
     public IReadOnlyList<LimiterRuleStatus> GetStatuses(AppConfig config)
@@ -543,6 +590,10 @@ public sealed class LimiterService : IDisposable
         public string? QosStore;
         /// <summary>网站规则最近一次解析域名的时间（用于定期重新解析 CDN 地址）。</summary>
         public DateTime? LastResolveTime;
+        /// <summary>上一次创建策略失败的时间点；在这之前不再重试同一条规则（手动应用不受限制）。</summary>
+        public DateTime? NextAttemptTime;
+        /// <summary>上一次创建失败时的规则签名；规则内容变了就立刻重试。</summary>
+        public string? FailedSignature;
         public string QosState = "未启用";
         public string? LastError;
         public IReadOnlyList<string> ResolvedIps = Array.Empty<string>();

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace SmartPCManager.Native;
@@ -79,6 +81,11 @@ public static class NativeQos
     /// <param name="appPath">可执行文件完整路径；为 null 表示不限应用（配合远端 IP 使用）。</param>
     /// <param name="remoteIp">单个远端 IP（或带前缀的网段）；为 null 表示不限地址。</param>
     /// <param name="bitsPerSecond">出站速率上限（bit/s）。</param>
+    /// <remarks>
+    /// 创建后会立刻读回系统实际建出的策略条件并与请求比对：远端地址被系统改写成
+    /// 任意地址 / 网段 / 多地址时（只打算限制一个网站的策略会变成限速整机出站流量），
+    /// 自动删除该策略并返回失败，不会让误伤整机网络的策略留在后台。
+    /// </remarks>
     public static QosResult CreateThrottlePolicy(
         string policyName,
         string? appPath,
@@ -90,6 +97,11 @@ public static class NativeQos
         if (bitsPerSecond <= 0) return new QosResult(false, "速率必须大于 0");
         if (string.IsNullOrWhiteSpace(appPath) && string.IsNullOrWhiteSpace(remoteIp))
             return new QosResult(false, "必须指定应用路径或远端 IP");
+
+        // 0.0.0.0 / :: / 回环 / 链路本地 / 组播地址不能作为限速目标：
+        // 它们要么匹配不到真实流量，要么在部分系统上被当成"任意地址"，把整机出站流量限死
+        if (!string.IsNullOrWhiteSpace(remoteIp) && !IsSafeRemoteAddress(remoteIp!))
+            return new QosResult(false, $"远端地址 {remoteIp} 不能作为限速目标（未指定 / 回环 / 链路本地 / 组播地址）");
 
         var errors = new List<string>();
 
@@ -215,7 +227,10 @@ public static class NativeQos
         return true;
     }
 
-    /// <summary>在指定存储里创建策略；创建前先清掉两个存储里的同名旧策略。</summary>
+    /// <summary>
+    /// 在指定存储里创建策略；创建前先清掉两个存储里的同名旧策略，
+    /// 创建后读回系统实际建出的条件并与请求比对，不符就删除并返回失败。
+    /// </summary>
     private static QosResult CreateInStore(
         string store,
         string policyName,
@@ -243,8 +258,10 @@ public static class NativeQos
         if (!string.IsNullOrWhiteSpace(appPath))
             script.Append(" -AppPathNameMatchCondition '").Append(Escape(appPath!)).Append('\'');
 
+        // 远端地址一律显式写成"地址/前缀长度"：裸地址怎么解释由系统决定，
+        // 一旦被当成网段或任意地址，一条只打算限制一个网站的策略就会限速整机出站流量
         if (!string.IsNullOrWhiteSpace(remoteIp))
-            script.Append(" -IPDstPrefixMatchCondition '").Append(Escape(remoteIp!)).Append('\'');
+            script.Append(" -IPDstPrefixMatchCondition '").Append(Escape(NormalizeRemotePrefix(remoteIp!))).Append('\'');
 
         script.Append(" -ThrottleRateActionBitsPerSecond ").Append(bitsPerSecond);
 
@@ -253,14 +270,171 @@ public static class NativeQos
 
         script.Append(" | Out-Null;");
 
-        var (exitCode, _, error) = Execute(script.ToString());
+        // 建完立刻读回实际条件（与创建放在同一次调用里，不额外多启动一次 PowerShell）
+        script.Append("$q = $null; try { $q = Get-NetQosPolicy -Name '").Append(name).Append('\'');
+        if (store.Length > 0)
+            script.Append(" -PolicyStore '").Append(Escape(store)).Append('\'');
+        script.Append(" -ErrorAction SilentlyContinue } catch { };");
+        script.Append("if (-not $q) { 'MISSING' } else { " +
+                      "'DST=' + (@($q.IPDstPrefixMatchCondition) -join '|'); " +
+                      "'APP=' + (@($q.AppPathNameMatchCondition) -join '|') }");
+
+        var (exitCode, output, error) = Execute(script.ToString());
 
         if (exitCode != 0) return new QosResult(false, SummarizeError(error));
+
+        if (!TryReadConditions(output, out var actualApp, out var actualPrefix))
+        {
+            RemovePolicy(policyName, out _);
+            return new QosResult(false, $"策略 {policyName} 创建后无法读回，已删除");
+        }
+
+        if (!IsConditionMatch(appPath, remoteIp, actualApp, actualPrefix))
+        {
+            RemovePolicy(policyName, out _);
+            return new QosResult(false,
+                $"系统建出的策略条件与请求不符（远端 {DescribeValue(actualPrefix)}，应用 {DescribeValue(actualApp)}），已自动删除");
+        }
 
         return store == ActiveStoreName
             ? new QosResult(true, $"已创建限速策略 {policyName}（临时存储，重启后需重新同步）", store)
             : new QosResult(true, $"已创建限速策略 {policyName}");
     }
+
+    /// <summary>
+    /// 把远端地址统一写成"地址/前缀长度"（IPv4 补 /32，IPv6 补 /128）。
+    /// 带前缀的输入原样返回。
+    /// </summary>
+    public static string NormalizeRemotePrefix(string remoteIp)
+    {
+        var value = remoteIp.Trim();
+        if (value.Contains('/')) return value;
+        if (!IPAddress.TryParse(value, out var ip)) return value;
+
+        return ip.AddressFamily == AddressFamily.InterNetwork ? value + "/32" : value + "/128";
+    }
+
+    /// <summary>
+    /// 远端地址能不能作为限速目标。
+    /// 未指定地址（0.0.0.0 / ::）、回环、链路本地、组播、广播都不能：
+    /// 它们要么匹配不到真实流量，要么在部分系统上被当成"任意地址"，把整机出站流量限死。
+    /// 本程序只支持单个主机地址，不接受网段。
+    /// </summary>
+    public static bool IsSafeRemoteAddress(string remoteIp)
+    {
+        if (string.IsNullOrWhiteSpace(remoteIp)) return false;
+
+        var value = remoteIp.Trim();
+        if (value.Contains('/')) return false;
+        if (!IPAddress.TryParse(value, out var ip)) return false;
+
+        if (IPAddress.IsLoopback(ip)) return false;
+        if (ip.Equals(IPAddress.IPv6Any)) return false;              // ::
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var bytes = ip.GetAddressBytes();
+
+            if (bytes[0] == 0) return false;                       // 0.0.0.0/8
+            if (bytes[0] == 169 && bytes[1] == 254) return false;  // 链路本地
+            if (bytes[0] >= 224) return false;                     // 组播 + 广播
+
+            return true;
+        }
+
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6) return false;
+
+        if (ip.IsIPv6LinkLocal || ip.IsIPv6Multicast) return false;
+
+        var v6 = ip.GetAddressBytes();
+        if (v6[0] == 0xFE && (v6[1] & 0xC0) == 0xC0) return false;  // 站点本地 fec0::/10
+
+        return true;
+    }
+
+    /// <summary>
+    /// 系统实际建出的策略条件是否就是请求的条件（应用路径与远端地址分别比对）。
+    /// 读回的远端前缀必须是"请求的那一个地址 + 完整前缀长度"，多值、网段、任意地址都算不符。
+    /// </summary>
+    public static bool IsConditionMatch(
+        string? expectedAppPath,
+        string? expectedRemoteIp,
+        string? actualAppPath,
+        string? actualRemotePrefix)
+    {
+        var wantApp = NormalizeAppPath(expectedAppPath);
+        var gotApp = NormalizeAppPath(actualAppPath);
+
+        if (wantApp == null)
+        {
+            if (gotApp != null) return false;
+        }
+        else if (gotApp == null || !string.Equals(wantApp, gotApp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var wantIp = string.IsNullOrWhiteSpace(expectedRemoteIp) ? null : expectedRemoteIp!.Trim();
+        var gotPrefix = string.IsNullOrWhiteSpace(actualRemotePrefix) ? null : actualRemotePrefix!.Trim();
+
+        if (wantIp == null) return gotPrefix == null;
+
+        return gotPrefix != null && IsSameSingleHost(wantIp, gotPrefix);
+    }
+
+    private static string? NormalizeAppPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+
+        var trimmed = value.Trim().Trim('"').Trim();
+        return trimmed.Length == 0 ? null : trimmed;
+    }
+
+    private static bool IsSameSingleHost(string wantIp, string gotPrefix)
+    {
+        // 多个地址（读回时用 '|' 连接）不是我们要的单机条件
+        if (gotPrefix.Contains('|') || gotPrefix.Contains(',')) return false;
+
+        var slash = gotPrefix.IndexOf('/');
+        var addressPart = slash >= 0 ? gotPrefix[..slash].Trim() : gotPrefix;
+        var lengthPart = slash >= 0 ? gotPrefix[(slash + 1)..].Trim() : null;
+
+        if (!IPAddress.TryParse(wantIp, out var want) || !IPAddress.TryParse(addressPart, out var got)) return false;
+        if (!want.Equals(got)) return false;
+
+        if (lengthPart == null) return true;  // 裸地址就是单机
+
+        var full = want.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+        return int.TryParse(lengthPart, out var length) && length == full;
+    }
+
+    /// <summary>解析读回脚本输出的 DST= / APP= 两行。</summary>
+    private static bool TryReadConditions(string output, out string? appPath, out string? remotePrefix)
+    {
+        appPath = null;
+        remotePrefix = null;
+        var found = false;
+
+        foreach (var line in output.Split('\n'))
+        {
+            var text = line.Trim();
+
+            if (text.StartsWith("DST=", StringComparison.Ordinal))
+            {
+                remotePrefix = text[4..];
+                found = true;
+            }
+            else if (text.StartsWith("APP=", StringComparison.Ordinal))
+            {
+                appPath = text[4..];
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private static string DescribeValue(string? value) => string.IsNullOrWhiteSpace(value) ? "无" : value!;
 
     /// <summary>存储尝试顺序：上次成功的优先，另一个兜底。</summary>
     private static string[] GetStoreOrder()
