@@ -73,7 +73,9 @@ public sealed class LimiterService : IDisposable
 
                 if (rule == null)
                 {
-                    RemoveQosForRuntime(kv.Value);
+                    // 规则已删除：连同系统里按规则 ID 命名的遗留策略一起清掉，
+                    // 旧版本或上一次运行留下的策略不在内存记录里
+                    RemoveQosForRuntime(kv.Key, kv.Value, purge: true);
                     _runtimes.Remove(kv.Key);
                 }
             }
@@ -198,7 +200,13 @@ public sealed class LimiterService : IDisposable
 
                 if (!shouldHavePolicy)
                 {
-                    RemoveQosForRuntime(runtime);
+                    // 规则停用 / 没设带宽 / QoS 总开关关了：这条规则在系统里不该再有策略。
+                    // 移除失败同样退避 60 秒，避免每 5 秒都为同一条规则启动一次 PowerShell。
+                    if (!force && runtime.NextRemoveAttemptTime is { } removeRetryAt && DateTime.UtcNow < removeRetryAt) continue;
+
+                    var cleanup = RemoveQosForRuntime(rule.Id, runtime, purge: !runtime.Purged);
+                    runtime.NextRemoveAttemptTime = cleanup.Success ? null : DateTime.UtcNow + TimeSpan.FromSeconds(60);
+
                     continue;
                 }
 
@@ -262,7 +270,8 @@ public sealed class LimiterService : IDisposable
     /// （New-NetQosPolicy 的 -IPDstPrefixMatchCondition 只接受单个字符串）。
     ///
     /// 只用能作为限速目标的地址：解析到 0.0.0.0、回环、链路本地、组播地址时
-    /// （被代理 / DNS 拦截的域名常返回 0.0.0.0）跳过，否则一条策略就会限死整机出站流量。
+    /// （被代理 / DNS 拦截 / hosts 屏蔽的域名常返回 0.0.0.0 或 127.0.0.1）跳过，
+    /// 否则一条策略就会限死整机出站流量。
     /// </summary>
     private static QosResult CreateWebsitePolicies(LimitRuleDefinition rule, RuleRuntime runtime, long bitsPerSecond)
     {
@@ -271,13 +280,18 @@ public sealed class LimiterService : IDisposable
 
         if (ips.Count == 0)
         {
-            RemoveQosForRuntime(runtime);
+            // 规则现在用不了：系统里这条规则的策略一条都不能留。
+            // 旧版本或上一次运行留下的策略不在内存记录里，只按记录删会漏掉，
+            // 结果就是"提示规则不可用，网站却还在被限速，而且应用内解除不掉"。
+            var cleanup = RemoveQosForRuntime(rule.Id, runtime, purge: true);
             runtime.QosSignature = null;
             runtime.ResolvedIps = ips;
 
-            return new QosResult(false, rejected.Count == 0
+            var reason = rejected.Count == 0
                 ? $"无法解析域名 {rule.Domain}"
-                : $"域名 {rule.Domain} 只解析到不能作为限速目标的地址（{string.Join(", ", rejected)}），未创建任何策略");
+                : $"域名 {rule.Domain} 只解析到不能作为限速目标的地址（{string.Join(", ", rejected)}），未创建任何策略";
+
+            return new QosResult(false, DescribeCleanup(reason, cleanup));
         }
 
         // 地址集合没变、策略也都在：不必重建（避免每轮都调 PowerShell）
@@ -289,22 +303,42 @@ public sealed class LimiterService : IDisposable
             return new QosResult(true, "策略已生效", runtime.QosStore);
         }
 
-        // 地址变了：先清掉旧策略，再按新地址重建
+        // 地址变了：先清掉旧策略，再按新地址重建。
+        // 每个运行期第一次重建时按规则 ID 整个清一遍：上一次运行留下的策略不在内存记录里，
+        // 地址变少后多出来的序号、删不掉的旧策略，都不能留在后台继续限速。
         var leftovers = new List<string>();
+        string? purgeError = null;
 
-        foreach (var name in runtime.QosPolicyNames.ToList())
+        if (!runtime.Purged)
         {
-            // 删不掉的保留在列表里，后续扫描继续重试，避免遗留策略在后台继续限速
-            if (!NativeQos.RemovePolicy(name, out _).Success) leftovers.Add(name);
+            var purge = NativeQos.RemovePoliciesForRule(rule.Id, runtime.QosPolicyNames, out _);
+
+            if (purge.Success) runtime.Purged = true;
+            else
+            {
+                purgeError = purge.Message;
+                leftovers.AddRange(runtime.QosPolicyNames);
+            }
+        }
+        else
+        {
+            foreach (var name in runtime.QosPolicyNames.ToList())
+            {
+                // 删不掉的保留在列表里，后续扫描继续重试，避免遗留策略在后台继续限速
+                if (!NativeQos.RemovePolicy(name, out _).Success) leftovers.Add(name);
+            }
         }
 
         var created = new List<string>();
+        var attempted = new List<string>();
         string? error = null;
         string? store = null;
 
         for (var i = 0; i < ips.Count; i++)
         {
             var policyName = $"{NativeQos.PolicyPrefix}{rule.Id}_{i + 1}";
+            attempted.Add(policyName);
+
             var result = NativeQos.CreateThrottlePolicy(policyName, null, ips[i], bitsPerSecond);
 
             if (result.Success)
@@ -318,15 +352,36 @@ public sealed class LimiterService : IDisposable
             }
         }
 
+        // 一条都没建成：这些名字上可能有没删掉的旧策略，留着记录继续重试删除
+        if (created.Count == 0)
+        {
+            foreach (var name in attempted)
+            {
+                if (!leftovers.Contains(name)) leftovers.Add(name);
+            }
+        }
+
         runtime.ResolvedIps = ips;
         runtime.QosPolicyNames.Clear();
         runtime.QosPolicyNames.AddRange(created);
-        runtime.QosPolicyNames.AddRange(leftovers);
+
+        foreach (var name in leftovers)
+        {
+            if (!runtime.QosPolicyNames.Contains(name)) runtime.QosPolicyNames.Add(name);
+        }
+
         runtime.QosSignature = created.Count > 0 ? BuildSignature(rule) : null;
 
-        return created.Count > 0
-            ? new QosResult(true, $"已为 {created.Count} 个地址创建限速策略", store)
-            : new QosResult(false, error ?? "创建限速策略失败");
+        if (created.Count > 0)
+        {
+            var message = $"已为 {created.Count} 个地址创建限速策略";
+            if (purgeError != null) message += $"（注意：旧策略清理未完全成功：{purgeError}）";
+
+            return new QosResult(true, message, store);
+        }
+
+        var failure = error ?? "创建限速策略失败";
+        return new QosResult(false, purgeError == null ? failure : $"{failure}；旧策略清理未完全成功（{purgeError}）");
     }
 
     /// <summary>进程规则：需要可执行文件完整路径（从正在运行的进程解析）。</summary>
@@ -349,53 +404,106 @@ public sealed class LimiterService : IDisposable
 
         if (string.IsNullOrWhiteSpace(appPath))
         {
-            runtime.QosPolicyNames.Clear();
+            // 进程没在跑：这条规则现在用不了，系统里旧的策略不能留着继续限速。
+            // 遗留策略每个运行期只需按规则 ID 清一次（之后本进程建的策略都在内存记录里）。
+            var cleanup = RemoveQosForRuntime(rule.Id, runtime, purge: !runtime.Purged);
             runtime.QosSignature = null;
-            return new QosResult(false, "进程未运行，无法解析完整路径（启动后自动重试）");
+            return new QosResult(false, DescribeCleanup("进程未运行，无法解析完整路径（启动后自动重试）", cleanup));
+        }
+
+        string? purgeError = null;
+
+        if (!runtime.Purged)
+        {
+            // 旧版本前缀（SmartPC_）的遗留策略不在内存记录里：按规则 ID 清一遍
+            var purge = NativeQos.RemovePoliciesForRule(rule.Id, runtime.QosPolicyNames, out _);
+
+            if (purge.Success) runtime.Purged = true;
+            else purgeError = purge.Message;
         }
 
         var createResult = NativeQos.CreateThrottlePolicy(policyName, appPath, null, bitsPerSecond);
 
-        runtime.QosPolicyNames.Clear();
-        if (createResult.Success) runtime.QosPolicyNames.Add(policyName);
-        runtime.QosSignature = createResult.Success ? BuildSignature(rule) : null;
-
-        return createResult;
-    }
-
-    private static void RemoveQosForRuntime(RuleRuntime runtime)
-    {
-        if (runtime.QosPolicyNames.Count == 0)
-        {
-            runtime.QosStore = null;
-            runtime.QosState = "未启用";
-            return;
-        }
-
-        var failed = 0;
-        string? lastError = null;
-
-        foreach (var name in runtime.QosPolicyNames.ToList())
-        {
-            var result = NativeQos.RemovePolicy(name, out _);
-            if (result.Success) continue;
-
-            failed++;
-            lastError = result.Message;
-        }
-
-        if (failed == 0)
+        if (createResult.Success)
         {
             runtime.QosPolicyNames.Clear();
-            runtime.QosSignature = null;
-            runtime.QosStore = null;
-            runtime.QosState = "未启用";
+            runtime.QosPolicyNames.Add(policyName);
+            runtime.QosSignature = BuildSignature(rule);
+
+            return purgeError == null
+                ? createResult
+                : new QosResult(true, $"{createResult.Message}（注意：旧策略清理未完全成功：{purgeError}）", createResult.Store);
         }
-        else
+
+        // 创建失败：同名旧策略可能还在（没删掉才导致创建失败），留着记录继续重试删除
+        runtime.QosSignature = null;
+        if (runtime.QosPolicyNames.Count == 0) runtime.QosPolicyNames.Add(policyName);
+
+        return new QosResult(false, purgeError == null
+            ? createResult.Message
+            : $"{createResult.Message}；旧策略清理未完全成功（{purgeError}）");
+    }
+
+    /// <summary>解除某条规则在系统里的全部 QoS 策略的结果。</summary>
+    private readonly record struct QosCleanupResult(bool Success, int Removed, string Message);
+
+    /// <summary>
+    /// 解除某条规则在系统里的全部 QoS 策略：先删内存记录里的策略名；
+    /// <paramref name="purge"/> 为 true 时再按规则 ID 把系统里属于这条规则的策略
+    /// （含旧版本前缀、内存记录之外的遗留策略）一并清掉。
+    /// </summary>
+    private static QosCleanupResult RemoveQosForRuntime(string? ruleId, RuleRuntime runtime, bool purge)
+    {
+        // 没有管理员权限时读不了系统策略；内存记录里又没有策略名，就没有什么可删的。
+        // 这里不能报失败，否则标准用户会话里每条没设带宽的规则都会显示"移除失败"。
+        if (!NativeQos.IsAdministrator && runtime.QosPolicyNames.Count == 0)
+        {
+            ResetQosState(runtime);
+            return new QosCleanupResult(true, 0, "没有需要移除的策略");
+        }
+
+        // 内存记录里没有策略、系统里也已按规则清过一遍：不必每次扫描都去调 PowerShell
+        if (runtime.QosPolicyNames.Count == 0 && (!purge || runtime.Purged))
+        {
+            ResetQosState(runtime);
+            return new QosCleanupResult(true, 0, "没有需要移除的策略");
+        }
+
+        var canPurge = purge && !string.IsNullOrWhiteSpace(ruleId) && NativeQos.IsValidPolicyName(ruleId!);
+
+        var result = canPurge
+            ? NativeQos.RemovePoliciesForRule(ruleId!, runtime.QosPolicyNames, out var removed)
+            : NativeQos.RemovePolicies(runtime.QosPolicyNames, out removed);
+
+        if (!result.Success)
         {
             // 保留未删除成功的策略名，下次扫描继续尝试
-            runtime.QosState = $"移除失败：{lastError}";
+            runtime.QosState = $"移除失败：{result.Message}";
+            return new QosCleanupResult(false, removed, result.Message);
         }
+
+        ResetQosState(runtime);
+        if (canPurge) runtime.Purged = true;
+
+        return new QosCleanupResult(true, removed,
+            removed > 0 ? $"已清除 {removed} 条限速策略" : "系统里没有这条规则的限速策略");
+    }
+
+    private static void ResetQosState(RuleRuntime runtime)
+    {
+        runtime.QosPolicyNames.Clear();
+        runtime.QosSignature = null;
+        runtime.QosStore = null;
+        runtime.QosState = "未启用";
+    }
+
+    /// <summary>规则用不了时，把"为什么用不了"和"遗留策略清理结果"拼成一条状态说明。</summary>
+    private static string DescribeCleanup(string reason, QosCleanupResult cleanup)
+    {
+        if (!cleanup.Success)
+            return $"{reason}；但系统里这条规则的遗留限速策略没能清掉（{cleanup.Message}），网站可能仍在被限速";
+
+        return cleanup.Removed > 0 ? $"{reason}；已清除这条规则遗留的 {cleanup.Removed} 条限速策略" : reason;
     }
 
     /// <summary>解析域名的 IPv4 地址（最多 16 个）。</summary>
@@ -482,20 +590,40 @@ public sealed class LimiterService : IDisposable
     }
 
     /// <summary>解除全部限制：清零作业速率控制、恢复优先级与亲和性，并按需移除 QoS 策略。</summary>
-    public void ReleaseAll(bool removeQos)
+    /// <remarks>
+    /// 移除 QoS 策略按名字前缀清掉本程序（含旧版本）在两个存储里的全部策略，而不是只删内存记录里的那几个：
+    /// 上一次运行、旧版本或已删除规则留下的策略不在记录里，只按记录删会漏掉，
+    /// 结果就是"提示规则不可用，网站却还在被限速，而且应用内解除不掉"。
+    /// </remarks>
+    public QosResult ReleaseAll(bool removeQos)
     {
         lock (_lock)
         {
-            foreach (var runtime in _runtimes.Values)
-            {
-                ReleaseProcessLimits(runtime);
-                if (removeQos) RemoveQosForRuntime(runtime);
-            }
-
+            foreach (var runtime in _runtimes.Values) ReleaseProcessLimits(runtime);
             _runtimes.Clear();
         }
 
-        _log.Info("Limiter", removeQos ? "已解除全部限制并移除 QoS 策略" : "已解除全部限制（QoS 策略保留）");
+        if (!removeQos)
+        {
+            var kept = new QosResult(true, "已解除全部限制（QoS 策略保留）");
+            _log.Info("Limiter", kept.Message);
+            return kept;
+        }
+
+        var result = NativeQos.RemoveAllPolicies(out _);
+
+        if (result.Success)
+        {
+            var done = new QosResult(true, "已解除全部限制，并移除本程序创建的全部 QoS 策略");
+            _log.Info("Limiter", done.Message);
+            return done;
+        }
+
+        var hint = NativeQos.IsAdministrator ? "请稍后重试" : "请以管理员身份重启本程序后再点一次";
+        var failed = new QosResult(false, $"已解除全部限制；但{result.Message}，网站限速可能仍在生效（{hint}）");
+
+        _log.Warn("Limiter", failed.Message);
+        return failed;
     }
 
     /// <summary>移除本程序创建的全部 QoS 策略。</summary>
@@ -507,16 +635,56 @@ public sealed class LimiterService : IDisposable
         {
             foreach (var runtime in _runtimes.Values)
             {
-                runtime.QosPolicyNames.Clear();
-                runtime.QosSignature = null;
-                runtime.QosStore = null;
-                runtime.QosState = "未启用";
+                if (!result.Success)
+                {
+                    // 没删掉就保留记录，等下次扫描继续尝试
+                    if (runtime.QosPolicyNames.Count > 0) runtime.QosState = $"移除失败：{result.Message}";
+                    continue;
+                }
+
+                ResetQosState(runtime);
+                runtime.Purged = true;
             }
         }
 
         _log.Info("Limiter", result.Message);
         return result;
     }
+
+    /// <summary>
+    /// 清理系统里"规则已不在配置里、策略却还在"的遗留限速策略（旧版本或上一次运行留下的）。
+    /// 规则还在配置里的由 <see cref="SyncQosPolicies"/> 按规则处理。
+    /// </summary>
+    public QosResult SweepOrphanPolicies(AppConfig config)
+    {
+        lock (_lock)
+        {
+            if (!NativeQos.IsAdministrator)
+                return new QosResult(false, "没有管理员权限，无法检查并清理遗留的限速策略");
+
+            if (!NativeQos.TryListPolicies(out var names, out var listError))
+            {
+                var failure = new QosResult(false, listError ?? "无法读取系统里的 QoS 策略");
+                _log.Warn("Limiter", failure.Message);
+                return failure;
+            }
+
+            var orphans = names.Where(name => !IsOwnedByConfiguredRule(name, config)).ToList();
+            if (orphans.Count == 0) return new QosResult(true, "没有遗留的限速策略");
+
+            var result = NativeQos.RemovePolicies(orphans, out var removed);
+
+            _log.Info("Limiter", result.Success
+                ? $"已清理 {removed} 条遗留 QoS 策略（对应规则已不在配置里）"
+                : $"清理遗留 QoS 策略失败：{result.Message}");
+
+            return result;
+        }
+    }
+
+    /// <summary>策略名是否属于配置里某条规则（不管规则是否启用）。</summary>
+    private static bool IsOwnedByConfiguredRule(string policyName, AppConfig config)
+        => config.Limiter.Rules.Any(rule => NativeQos.IsPolicyForRule(policyName, rule.Id));
 
     /// <summary>规则状态里对 QoS 存储的说明：临时存储不持久，重启后要靠程序重新同步。</summary>
     private static string DescribeQosState(string? store)
@@ -585,6 +753,8 @@ public sealed class LimiterService : IDisposable
         public readonly Dictionary<int, (uint Priority, long Affinity)> Originals = new();
         /// <summary>本规则当前创建的 QoS 策略名（网站规则可能对应多条）。</summary>
         public readonly List<string> QosPolicyNames = new();
+        /// <summary>系统里是否已按规则 ID 清过一遍遗留策略（避免每次扫描都重复枚举）。</summary>
+        public bool Purged;
         public string? QosSignature;
         /// <summary>策略实际写入的存储；<see cref="NativeQos.ActiveStoreName"/> 表示临时存储。</summary>
         public string? QosStore;
@@ -592,6 +762,8 @@ public sealed class LimiterService : IDisposable
         public DateTime? LastResolveTime;
         /// <summary>上一次创建策略失败的时间点；在这之前不再重试同一条规则（手动应用不受限制）。</summary>
         public DateTime? NextAttemptTime;
+        /// <summary>上一次移除策略失败的时间点；在这之前不再重试（手动操作不受限制）。</summary>
+        public DateTime? NextRemoveAttemptTime;
         /// <summary>上一次创建失败时的规则签名；规则内容变了就立刻重试。</summary>
         public string? FailedSignature;
         public string QosState = "未启用";

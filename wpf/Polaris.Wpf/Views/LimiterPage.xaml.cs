@@ -68,7 +68,7 @@ public sealed partial class LimiterPage : UserControl
         var confirmed = ConfirmDialog.Show(
             Window.GetWindow(this),
             "移除全部 QoS 策略？",
-            "将删除本程序创建的所有限速策略（含旧版本遗留的策略），其他程序的 QoS 策略不受影响。",
+            "将删除本程序创建的所有限速策略（含旧版本遗留的策略，需要管理员权限），其他程序的 QoS 策略不受影响。",
             "移除");
 
         if (!confirmed) return;
@@ -81,7 +81,7 @@ public sealed partial class LimiterPage : UserControl
         var confirmed = ConfirmDialog.Show(
             Window.GetWindow(this),
             "解除全部限制？",
-            "将清零所有 CPU 速率限制、恢复进程原始优先级与亲和性，并移除本程序创建的 QoS 策略。规则本身会保留。",
+            "将清零所有 CPU 速率限制、恢复进程原始优先级与亲和性，并移除本程序创建的全部 QoS 策略（含旧版本遗留的策略，需要管理员权限）。规则本身会保留。",
             "解除");
 
         if (!confirmed) return;

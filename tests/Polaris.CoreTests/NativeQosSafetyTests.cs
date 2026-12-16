@@ -72,4 +72,36 @@ public class NativeQosSafetyTests
     {
         Assert.Equal(expected, NativeQos.IsConditionMatch(expectedAppPath, expectedRemoteIp, actualAppPath, actualRemotePrefix));
     }
+
+    [Theory]
+    [InlineData("Polaris_abc123", "abc123", true)]           // 进程规则：前缀_规则ID
+    [InlineData("Polaris_abc123_1", "abc123", true)]         // 网站规则：前缀_规则ID_序号
+    [InlineData("Polaris_abc123_16", "abc123", true)]
+    [InlineData("SmartPC_abc123", "abc123", true)]           // 旧版本前缀
+    [InlineData("SmartPC_abc123_2", "abc123", true)]
+    [InlineData("polaris_ABC123_1", "abc123", true)]         // 不区分大小写
+    [InlineData("Polaris_abc1234", "abc123", false)]         // 只是前缀相同，不是同一条规则
+    [InlineData("Polaris_abc123_1", "abc12", false)]
+    [InlineData("Other_abc123", "abc123", false)]            // 不是本程序的策略
+    [InlineData("Polaris_abc123", "abc'123", false)]         // 规则 ID 非法（带引号）
+    [InlineData("Polaris_abc123", "abc*", false)]            // 规则 ID 非法（带通配符）
+    [InlineData("", "abc123", false)]
+    public void IsPolicyForRule_按规则ID认策略名(string policyName, string ruleId, bool expected)
+    {
+        Assert.Equal(expected, NativeQos.IsPolicyForRule(policyName, ruleId));
+    }
+
+    [Theory]
+    [InlineData("abc'123")]
+    [InlineData("abc*")]
+    [InlineData("abc;Remove-NetQosPolicy")]
+    [InlineData("")]
+    public void RemovePoliciesForRule_规则ID非法时不碰系统直接失败(string ruleId)
+    {
+        // 规则 ID 非法时必须在启动 PowerShell 之前就拒绝，避免把通配符 / 引号带进命令
+        var result = NativeQos.RemovePoliciesForRule(ruleId, null, out var removed);
+
+        Assert.False(result.Success);
+        Assert.Equal(0, removed);
+    }
 }

@@ -40,7 +40,7 @@ public sealed class LimiterModule : ModuleBase
         ModuleCommand.Create("resolve-domain", "解析域名对应的 IPv4 地址"),
         ModuleCommand.Create("set-qos-enabled", "开启/关闭 QoS 带宽限速", requiresAdmin: true),
         ModuleCommand.Create("remove-all-qos", "移除本程序创建的全部 QoS 策略", requiresAdmin: true, isDangerous: true),
-        ModuleCommand.Create("release-all", "解除全部限制并恢复原始设置", isDangerous: true)
+        ModuleCommand.Create("release-all", "解除全部限制并移除本程序创建的全部 QoS 策略", isDangerous: true)
     };
 
     protected override Task OnInitializeAsync(CancellationToken ct)
@@ -107,6 +107,16 @@ public sealed class LimiterModule : ModuleBase
 
     private async Task RunLoopAsync(CancellationToken ct)
     {
+        // 启动时清一次"规则已不在配置里、策略却还在"的遗留策略（旧版本或上一次运行留下的）
+        try
+        {
+            _service?.SweepOrphanPolicies(Context.Config);
+        }
+        catch (Exception ex)
+        {
+            Context.Log.Error(Id, "清理遗留限速策略失败", ex);
+        }
+
         while (!ct.IsCancellationRequested)
         {
             try
@@ -153,7 +163,10 @@ public sealed class LimiterModule : ModuleBase
             "apply-now" => await RunAsync(() =>
             {
                 service.ApplyAll(Context.Config, ct, force: true);
-                return CommandResult.Ok("已立即套用规则");
+                var sweep = service.SweepOrphanPolicies(Context.Config);
+                return sweep.Success
+                    ? CommandResult.Ok("已立即套用规则")
+                    : CommandResult.Ok($"已立即套用规则（但{sweep.Message}）");
             }, ct).ConfigureAwait(false),
             "resolve-domain" => await RunAsync(() => ResolveDomainCommand(args), ct).ConfigureAwait(false),
             "set-qos-enabled" => await RunAsync(() => SetQosEnabled(args), ct).ConfigureAwait(false),
@@ -164,8 +177,10 @@ public sealed class LimiterModule : ModuleBase
             }, ct).ConfigureAwait(false),
             "release-all" => await RunAsync(() =>
             {
-                service.ReleaseAll(removeQos: true);
-                return CommandResult.Ok("已解除全部限制并移除 QoS 策略");
+                // 按名字前缀清掉本程序（含旧版本）在系统里的全部策略；
+                // 只删内存记录里的那几个会漏掉上一次运行、已删除规则留下的策略
+                var result = service.ReleaseAll(removeQos: true);
+                return result.Success ? CommandResult.Ok(result.Message) : CommandResult.Fail(result.Message);
             }, ct).ConfigureAwait(false),
             _ => CommandResult.Fail($"不支持的命令：{command}")
         };
@@ -291,7 +306,12 @@ public sealed class LimiterModule : ModuleBase
         Context.ConfigManager.Replace(edited, "删除资源限制规则");
         _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
-        return CommandResult.Ok("已删除规则并解除其限制");
+        // 规则已不在配置里：系统里按规则 ID 命名的遗留策略再按名字清一遍，没清掉要如实说明
+        var sweep = _service.SweepOrphanPolicies(Context.Config);
+
+        return CommandResult.Ok(sweep.Success
+            ? "已删除规则并解除其限制"
+            : $"已删除规则并解除其限制；但{sweep.Message}，这条规则可能仍在限速");
     }
 
     private CommandResult ToggleRule(JsonElement? args)
@@ -310,7 +330,14 @@ public sealed class LimiterModule : ModuleBase
         Context.ConfigManager.Replace(edited, enabled ? "启用资源限制规则" : "停用资源限制规则");
         _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
-        return CommandResult.Ok(enabled ? $"已启用规则：{rule.Name}" : $"已停用规则：{rule.Name}");
+        if (enabled) return CommandResult.Ok($"已启用规则：{rule.Name}");
+
+        // 停用后系统里不该再有这条规则的策略；没清掉要如实说明
+        var sweep = _service.SweepOrphanPolicies(Context.Config);
+
+        return CommandResult.Ok(sweep.Success
+            ? $"已停用规则：{rule.Name}"
+            : $"已停用规则：{rule.Name}（但{sweep.Message}，这条规则可能仍在限速）");
     }
 
     private CommandResult SetQosEnabled(JsonElement? args)
@@ -324,9 +351,19 @@ public sealed class LimiterModule : ModuleBase
         edited.Limiter.QosEnabled = enabled;
         Context.ConfigManager.Replace(edited, enabled ? "已开启 QoS 带宽限速" : "已关闭 QoS 带宽限速");
 
-        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
+        if (!enabled)
+        {
+            // 关掉开关后，系统里本程序的策略一条都不能留：按名字前缀全清
+            // （覆盖旧版本与已删除规则留下的策略），而不是只删内存记录里的那几个。
+            // 开关已经保存为关闭，所以这里返回成功并把清理结果如实写进回执。
+            var cleanup = _service!.RemoveAllQosPolicies();
 
-        if (!enabled) return CommandResult.Ok("已关闭 QoS 带宽限速，并移除本程序创建的策略");
+            return CommandResult.Ok(cleanup.Success
+                ? $"已关闭 QoS 带宽限速，{cleanup.Message}"
+                : $"已关闭 QoS 带宽限速，但{cleanup.Message}，网站限速可能仍在生效");
+        }
+
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
 
         // 开关已打开，但策略不一定写得进去：如实告诉调用方有多少条规则没生效
         var failed = _service.GetStatuses(Context.Config)

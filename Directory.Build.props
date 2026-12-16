@@ -6,7 +6,7 @@
     各工程的 csproj 不再单独声明 Version / Product / Company。
   -->
   <PropertyGroup>
-    <Version>1.5.1</Version>
+    <Version>1.5.2</Version>
     <Product>Polaris</Product>
     <Company>微周WeiChow · MiniMax</Company>
   </PropertyGroup>

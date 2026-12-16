@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -29,7 +30,8 @@ public sealed record QosResult(bool Success, string Message, string? Store = nul
 /// - 默认（持久）存储：不传 -PolicyStore 时 cmdlet 写入的位置，策略重启后仍在。
 ///   但部分机器上系统会拒绝写入（New-NetQosPolicy 返回"拒绝访问"，系统错误 5），
 ///   个别机器连查询都失败（"找不到网络路径"）。
-/// - ActiveStore：当前生效的策略集，能建、能查、能删、确实限速，但不持久，重启后消失。
+/// - ActiveStore：当前生效的策略集，能建、能查、能删，但不持久，重启后消失。
+///   个别机器上建出的策略读回时没有条件与限速值，会被下面的读回比对拦下并删除（不会留在后台限速）。
 ///
 /// 因此创建策略时先试默认存储，被拒绝就改写 ActiveStore，并把成功的存储记下来，
 /// 后续创建优先用它，省掉每次都先失败一遍。查询与删除始终覆盖两个存储，
@@ -124,94 +126,214 @@ public static class NativeQos
     /// <summary>删除指定策略（两个存储都查，不存在时视为成功）。</summary>
     public static QosResult RemovePolicy(string policyName, out bool existed)
     {
-        existed = false;
+        var result = RemovePolicies(new[] { policyName }, out var removed);
+        existed = result.Success && removed > 0;
+        return result;
+    }
+
+    /// <summary>
+    /// 删除指定的一批策略（两个存储都查；本来就不存在的策略不算失败）。
+    /// </summary>
+    /// <remarks>
+    /// 存储读不出来（权限不足、网络路径不可用）时返回失败，而不是当成"没找到"：
+    /// 否则策略还在系统里继续限速，调用方却以为已经解除。
+    /// </remarks>
+    public static QosResult RemovePolicies(IReadOnlyCollection<string> policyNames, out int removed)
+    {
+        removed = 0;
 
         if (!IsAdministrator) return new QosResult(false, "需要管理员权限才能删除 QoS 策略");
-        if (!IsValidPolicyName(policyName)) return new QosResult(false, "策略名非法");
+        if (policyNames.Count == 0) return new QosResult(true, "没有需要移除的策略");
 
-        var name = Escape(policyName);
+        var names = new List<string>(policyNames.Count);
 
-        // 两个存储各查一遍再删：查到才删，删失败单独计数，避免"没删掉却报成功"。
-        var script =
-            OutputEncodingPrefix +
-            "$ErrorActionPreference='Stop';" +
-            "$removed = 0; $failed = 0;" +
-            "try { $p = Get-NetQosPolicy -Name '" + name + "' -ErrorAction SilentlyContinue } catch { $p = $null };" +
-            "if ($p) { try { Remove-NetQosPolicy -Name '" + name + "' -Confirm:$false -ErrorAction Stop | Out-Null; $removed++ } catch { $failed++ } };" +
-            "try { $p = Get-NetQosPolicy -Name '" + name + "' -PolicyStore '" + ActiveStoreName + "' -ErrorAction SilentlyContinue } catch { $p = $null };" +
-            "if ($p) { try { Remove-NetQosPolicy -Name '" + name + "' -PolicyStore '" + ActiveStoreName + "' -Confirm:$false -ErrorAction Stop | Out-Null; $removed++ } catch { $failed++ } };" +
-            "if ($failed -gt 0) { 'FAILED' } elseif ($removed -gt 0) { 'EXISTED' } else { 'MISSING' }";
+        foreach (var name in policyNames)
+        {
+            if (!IsValidPolicyName(name)) return new QosResult(false, $"策略名非法：{name}");
+            names.Add(name);
+        }
 
-        var (exitCode, output, error) = Execute(script);
+        // 策略名很多时拆成多次调用，避免单条命令行超过 Windows 的长度上限
+        const int chunkSize = 200;
+        string? error = null;
+        var chunks = 0;
 
-        if (exitCode != 0) return new QosResult(false, SummarizeError(error));
-        if (output.Contains("FAILED", StringComparison.Ordinal))
-            return new QosResult(false, $"系统拒绝删除策略 {policyName}");
+        for (var offset = 0; offset < names.Count; offset += chunkSize)
+        {
+            var clauses = names.Skip(offset).Take(chunkSize).Select(n => $"$_.Name -eq '{Escape(n)}'");
+            var result = RemoveByFilter(string.Join(" -or ", clauses), out var count);
 
-        existed = output.Contains("EXISTED", StringComparison.Ordinal);
-        return new QosResult(true, existed ? $"已删除策略 {policyName}" : $"策略 {policyName} 不存在");
+            removed += count;
+            chunks++;
+
+            if (!result.Success) error ??= result.Message;
+        }
+
+        if (error != null) return new QosResult(false, error);
+        return new QosResult(true, $"已移除 {removed} 条 QoS 策略");
+    }
+
+    /// <summary>
+    /// 删除属于某条规则的全部策略：按规则 ID 匹配策略名（<c>Polaris_规则ID</c>、<c>Polaris_规则ID_序号</c>
+    /// 以及旧版本前缀 <c>SmartPC_</c>），并把调用方已知的策略名一并带上。
+    /// </summary>
+    /// <param name="ruleId">规则 ID（与策略名里的片段一致）。</param>
+    /// <param name="knownNames">调用方内存里记录的策略名；可为空。</param>
+    /// <remarks>
+    /// 旧版本或上一次运行留下的策略不在调用方的内存记录里，只按记录删会漏掉——
+    /// 结果就是"规则提示不可用，网站却还在被限速，而且应用内解除不掉"。
+    /// </remarks>
+    public static QosResult RemovePoliciesForRule(string ruleId, IReadOnlyCollection<string>? knownNames, out int removed)
+    {
+        removed = 0;
+
+        if (!IsAdministrator) return new QosResult(false, "需要管理员权限才能删除 QoS 策略");
+        if (!IsValidPolicyName(ruleId)) return new QosResult(false, "规则 ID 非法，无法按规则清理策略");
+
+        var clauses = new List<string>();
+
+        foreach (var prefix in new[] { PolicyPrefix, LegacyPolicyPrefix })
+        {
+            clauses.Add($"$_.Name -eq '{prefix}{ruleId}'");
+            clauses.Add($"$_.Name -like '{prefix}{ruleId}_*'");
+        }
+
+        if (knownNames != null)
+        {
+            foreach (var name in knownNames)
+            {
+                if (IsValidPolicyName(name)) clauses.Add($"$_.Name -eq '{Escape(name)}'");
+            }
+        }
+
+        return RemoveByFilter(string.Join(" -or ", clauses), out removed);
+    }
+
+    /// <summary>
+    /// 策略名是否属于指定规则。进程规则是 <c>前缀_规则ID</c>，网站规则是 <c>前缀_规则ID_序号</c>；
+    /// 本程序前缀与旧版本前缀都认。
+    /// </summary>
+    public static bool IsPolicyForRule(string policyName, string ruleId)
+    {
+        if (string.IsNullOrWhiteSpace(policyName) || !IsValidPolicyName(ruleId)) return false;
+
+        foreach (var prefix in new[] { PolicyPrefix, LegacyPolicyPrefix })
+        {
+            var head = prefix + ruleId;
+
+            if (policyName.Equals(head, StringComparison.OrdinalIgnoreCase)) return true;
+            if (policyName.StartsWith(head + "_", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>列出本程序创建的全部策略名（含旧版本遗留的策略；两个存储都查）。</summary>
     public static IReadOnlyList<string> ListPolicies()
+        => TryListPolicies(out var names, out _) ? names : Array.Empty<string>();
+
+    /// <summary>
+    /// 列出本程序创建的全部策略名；任一存储读不出来时返回 false 并给出原因
+    /// （读不出来就不能下"没有遗留策略"的结论）。
+    /// </summary>
+    public static bool TryListPolicies(out IReadOnlyList<string> names, out string? error)
     {
+        names = Array.Empty<string>();
+        error = null;
+
         var script =
             OutputEncodingPrefix +
             "$ErrorActionPreference='Stop';" +
-            "$names = @();" +
-            "try { $names += @(Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object { " + NameFilter + " } | ForEach-Object { $_.Name }) } catch { };" +
-            "try { $names += @(Get-NetQosPolicy -PolicyStore '" + ActiveStoreName + "' -ErrorAction SilentlyContinue | Where-Object { " + NameFilter + " } | ForEach-Object { $_.Name }) } catch { };" +
+            "$names = @(); $enumFailed = 0; $enumErr = '';" +
+            "foreach ($store in @('', '" + ActiveStoreName + "')) {" +
+            "  try {" +
+            "    if ($store) { $all = Get-NetQosPolicy -PolicyStore $store -ErrorAction Stop } else { $all = Get-NetQosPolicy -ErrorAction Stop };" +
+            "    $names += @($all | Where-Object { " + NameFilter + " } | ForEach-Object { $_.Name })" +
+            "  } catch { $enumFailed++; if (-not $enumErr) { $enumErr = (($_.Exception.Message -split '[\\r\\n]+')[0]) } }" +
+            "};" +
+            "'ENUMFAIL=' + $enumFailed; 'ENUMERR=' + $enumErr;" +
             "$names | Sort-Object -Unique";
 
-        var (exitCode, output, _) = Execute(script);
-        if (exitCode != 0 || string.IsNullOrWhiteSpace(output)) return Array.Empty<string>();
+        var (exitCode, output, stderr) = Execute(script);
+        if (exitCode != 0)
+        {
+            error = SummarizeError(stderr);
+            return false;
+        }
+
+        if (ReadCounter(output, "ENUMFAIL=") > 0)
+        {
+            error = $"无法读取 QoS 策略存储（{ReadValue(output, "ENUMERR=")}），可能还有遗留策略没被发现";
+            return false;
+        }
 
         var list = new List<string>();
+
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var name = line.Trim();
-            if (name.Length > 0) list.Add(name);
+
+            if (name.Length == 0) continue;
+            if (name.StartsWith("ENUMFAIL=", StringComparison.Ordinal)) continue;
+            if (name.StartsWith("ENUMERR=", StringComparison.Ordinal)) continue;
+
+            list.Add(name);
         }
 
-        return list;
+        names = list;
+        return true;
     }
 
     /// <summary>删除本程序创建的全部策略（两个存储都清），返回删除数量。</summary>
-    public static QosResult RemoveAllPolicies(out int removed)
+    public static QosResult RemoveAllPolicies(out int removed) => RemoveByFilter(NameFilter, out removed);
+
+    /// <summary>
+    /// 在两个存储里删除名字满足 <paramref name="nameFilter"/> 的全部策略（一次 PowerShell 调用）。
+    /// </summary>
+    /// <remarks>
+    /// 三种失败都如实上报，不混进"成功"里：
+    /// 存储读不出来（策略可能还在）、系统拒绝删除、PowerShell 本身执行失败。
+    /// </remarks>
+    private static QosResult RemoveByFilter(string nameFilter, out int removed)
     {
         removed = 0;
 
         if (!IsAdministrator) return new QosResult(false, "需要管理员权限才能删除 QoS 策略");
 
-        // 一次 PowerShell 调用清完两个存储：网站规则可能对应十几条策略，逐条调用会很慢。
-        var script =
-            OutputEncodingPrefix +
-            "$ErrorActionPreference='Stop';" +
-            "$removed = 0; $failed = 0;" +
-            "foreach ($store in @('', '" + ActiveStoreName + "')) {" +
-            "  $all = $null;" +
-            "  try { if ($store) { $all = Get-NetQosPolicy -PolicyStore $store -ErrorAction SilentlyContinue } else { $all = Get-NetQosPolicy -ErrorAction SilentlyContinue } } catch { };" +
-            "  foreach ($p in @($all | Where-Object { " + NameFilter + " })) {" +
-            "    try {" +
-            "      if ($store) { Remove-NetQosPolicy -Name $p.Name -PolicyStore $store -Confirm:$false -ErrorAction Stop | Out-Null }" +
-            "      else { Remove-NetQosPolicy -Name $p.Name -Confirm:$false -ErrorAction Stop | Out-Null };" +
-            "      $removed++" +
-            "    } catch { $failed++ }" +
-            "  }" +
-            "};" +
-            "'REMOVED=' + $removed; 'FAILED=' + $failed";
+        var script = new StringBuilder();
+        script.Append(OutputEncodingPrefix);
+        script.Append("$ErrorActionPreference='Stop';");
+        script.Append("$removed = 0; $failed = 0; $enumFailed = 0; $enumErr = ''; $removeErr = '';");
+        script.Append("foreach ($store in @('', '").Append(ActiveStoreName).Append("')) {");
+        script.Append("  $all = $null;");
+        script.Append("  try { if ($store) { $all = Get-NetQosPolicy -PolicyStore $store -ErrorAction Stop } else { $all = Get-NetQosPolicy -ErrorAction Stop } }");
+        script.Append("  catch { $enumFailed++; if (-not $enumErr) { $enumErr = (($_.Exception.Message -split '[\\r\\n]+')[0]) } };");
+        script.Append("  foreach ($p in @($all | Where-Object { ").Append(nameFilter).Append(" })) {");
+        script.Append("    try {");
+        script.Append("      if ($store) { Remove-NetQosPolicy -Name $p.Name -PolicyStore $store -Confirm:$false -ErrorAction Stop | Out-Null }");
+        script.Append("      else { Remove-NetQosPolicy -Name $p.Name -Confirm:$false -ErrorAction Stop | Out-Null };");
+        script.Append("      $removed++");
+        script.Append("    } catch { $failed++; if (-not $removeErr) { $removeErr = (($_.Exception.Message -split '[\\r\\n]+')[0]) } }");
+        script.Append("  }");
+        script.Append("};");
+        script.Append("'REMOVED=' + $removed; 'FAILED=' + $failed; 'ENUMFAIL=' + $enumFailed; 'ENUMERR=' + $enumErr; 'REMOVEERR=' + $removeErr");
 
-        var (exitCode, output, error) = Execute(script);
+        var (exitCode, output, error) = Execute(script.ToString());
 
         if (exitCode != 0) return new QosResult(false, SummarizeError(error));
 
         removed = ReadCounter(output, "REMOVED=");
         var failed = ReadCounter(output, "FAILED=");
+        var enumFailed = ReadCounter(output, "ENUMFAIL=");
 
-        if (failed > 0)
-            return new QosResult(false, $"已移除 {removed} 条 QoS 策略，另有 {failed} 条被系统拒绝删除");
+        if (failed == 0 && enumFailed == 0) return new QosResult(true, $"已移除 {removed} 条 QoS 策略");
 
-        return new QosResult(true, $"已移除 {removed} 条 QoS 策略");
+        var parts = new List<string> { $"已移除 {removed} 条 QoS 策略" };
+
+        if (failed > 0) parts.Add($"另有 {failed} 条被系统拒绝删除（{ReadValue(output, "REMOVEERR=")}）");
+        if (enumFailed > 0) parts.Add($"有 {enumFailed} 个策略存储无法读取，可能仍有策略残留（{ReadValue(output, "ENUMERR=")}）");
+
+        return new QosResult(false, string.Join("，", parts));
     }
 
     /// <summary>策略名只允许字母、数字、下划线，杜绝注入与路径穿越。</summary>
@@ -467,6 +589,18 @@ public static class NativeQos
         }
 
         return 0;
+    }
+
+    /// <summary>从脚本输出里读出 "前缀+内容" 形式的一行（取第一行）。</summary>
+    private static string ReadValue(string output, string prefix)
+    {
+        foreach (var line in output.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith(prefix, StringComparison.Ordinal)) return trimmed[prefix.Length..].Trim();
+        }
+
+        return string.Empty;
     }
 
     /// <summary>转义 PowerShell 单引号字符串，并剔除控制字符，防止命令注入。</summary>
