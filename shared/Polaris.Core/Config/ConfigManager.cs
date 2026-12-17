@@ -106,8 +106,7 @@ public sealed class ConfigManager
         {
             if (!File.Exists(ConfigPath))
             {
-                Current = AppConfig.CreateDefault();
-                Save();
+                Swap(AppConfig.CreateDefault(), save: true);
                 RaiseChanged("首次启动，已生成默认配置");
                 return Current;
             }
@@ -119,17 +118,26 @@ public sealed class ConfigManager
             // 旧配置里的明文云端 Key 立刻换成 DPAPI 密文并落盘，不让明文在磁盘上多留一次
             var migrated = MigrateCloudApiKey(config);
 
-            Current = config;
+            // 没发生迁移时不重写文件：保持用户文件原样（未知字段、原有排版都不动）
+            Swap(config, save: migrated);
             CloudApiKeyMigratedOnLoad = migrated;
-            if (migrated) Save();
             RaiseChanged(migrated ? "已加载配置文件，云端 API Key 已迁移为 DPAPI 加密" : "已加载配置文件");
         }
         catch (Exception ex)
         {
             // 损坏的配置先备份，再使用默认值，避免直接覆盖用户数据
             TryBackupCorruptedFile();
-            Current = AppConfig.CreateDefault();
-            Save();
+
+            try
+            {
+                Swap(AppConfig.CreateDefault(), save: true);
+            }
+            catch
+            {
+                // 目录也写不进去：本次运行只用内存里的默认配置，不能因此起不来
+                Current = AppConfig.CreateDefault();
+            }
+
             RaiseChanged($"配置文件损坏（{ex.Message}），已恢复默认配置");
         }
 
@@ -138,11 +146,7 @@ public sealed class ConfigManager
 
     public void Save()
     {
-        // 最后一道防线：无论哪条路径改了配置，都不允许把明文云端 Key 写进文件
-        MigrateCloudApiKey(Current);
-
-        var json = JsonSerializer.Serialize(Current, JsonOptions);
-        WriteAllTextAtomic(ConfigPath, json);
+        lock (_sync) SaveCore();
     }
 
     /// <summary>导出当前配置到指定文件。</summary>
@@ -150,7 +154,7 @@ public sealed class ConfigManager
     {
         // 导出文件可能被拷到别的机器或发给别人：明文字段一律不带出去
         // （正常情况下它本来就是空的；DPAPI 密文保留，同一台机器上导入后可直接恢复）
-        var snapshot = Clone(Current);
+        var snapshot = CloneCurrent();
         snapshot.Cloud.ApiKey = null;
 
         var json = JsonSerializer.Serialize(snapshot, JsonOptions);
@@ -164,8 +168,7 @@ public sealed class ConfigManager
         var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions)
                      ?? throw new InvalidDataException("配置文件内容为空");
         config.Validate();
-        Current = config;
-        Save();
+        Swap(config, save: true);
         RaiseChanged($"已导入配置：{Path.GetFileName(path)}");
         return Current;
     }
@@ -173,8 +176,7 @@ public sealed class ConfigManager
     /// <summary>一键恢复默认配置。</summary>
     public AppConfig ResetToDefault()
     {
-        Current = AppConfig.CreateDefault();
-        Save();
+        Swap(AppConfig.CreateDefault(), save: true);
         RaiseChanged("已恢复默认配置");
         return Current;
     }
@@ -188,37 +190,79 @@ public sealed class ConfigManager
         if (patch.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("配置补丁必须是 JSON 对象");
 
-        var currentNode = JsonNode.Parse(JsonSerializer.Serialize(Current, JsonOptions));
-        var patchNode = JsonNode.Parse(patch.GetRawText());
-        var merged = DeepMerge(currentNode, patchNode);
+        AppConfig config;
 
-        var config = merged.Deserialize<AppConfig>(JsonOptions)
+        // 读-改-写在一个锁内完成：云端线程打补丁时不会被界面或定时任务的保存插队覆盖
+        lock (_sync)
+        {
+            var currentNode = JsonNode.Parse(JsonSerializer.Serialize(_current, JsonOptions));
+            var patchNode = JsonNode.Parse(patch.GetRawText());
+            var merged = DeepMerge(currentNode, patchNode);
+
+            config = merged.Deserialize<AppConfig>(JsonOptions)
                      ?? throw new InvalidDataException("合并后的配置无效");
-        config.Validate();
-        Current = config;
-        Save();
+            config.Validate();
+            _current = config;
+            SaveCore();
+        }
+
         RaiseChanged("已应用配置补丁");
         return Current;
     }
 
-    public string ToJson() => JsonSerializer.Serialize(Current, JsonOptions);
+    public string ToJson()
+    {
+        lock (_sync) return JsonSerializer.Serialize(_current, JsonOptions);
+    }
 
     public static AppConfig Clone(AppConfig config)
         => JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(config, JsonOptions), JsonOptions)!;
 
     /// <summary>深拷贝当前配置（供 UI 做"修改后保存"而不影响运行中的配置）。</summary>
-    public AppConfig CloneCurrent() => Clone(Current);
+    public AppConfig CloneCurrent()
+    {
+        lock (_sync) return Clone(_current);
+    }
 
     /// <summary>用编辑后的副本整体替换当前配置并保存。</summary>
     public void Replace(AppConfig edited, string reason = "配置已更新")
     {
-        edited.Validate();
-        Current = edited;
-        Save();
+        lock (_sync)
+        {
+            edited.Validate();
+            _current = edited;
+            SaveCore();
+        }
+
+        // 事件在锁外触发：处理器里可能再去读写配置，锁内回调容易和别的线程互相等待
         RaiseChanged(reason);
     }
 
     // ---------------- 内部实现 ----------------
+
+    /// <summary>
+    /// 换上新配置并按需写盘。
+    /// 写盘必须和别的保存串行：两个线程同时写同一个临时文件会抛 IOException，
+    /// 表现为"配置偶发保存失败"。
+    /// </summary>
+    private void Swap(AppConfig config, bool save)
+    {
+        lock (_sync)
+        {
+            _current = config;
+            if (save) SaveCore();
+        }
+    }
+
+    /// <summary>把当前配置写盘（调用方必须已持有 <see cref="_sync"/>）。</summary>
+    private void SaveCore()
+    {
+        // 最后一道防线：无论哪条路径改了配置，都不允许把明文云端 Key 写进文件
+        MigrateCloudApiKey(_current);
+
+        var json = JsonSerializer.Serialize(_current, JsonOptions);
+        WriteAllTextAtomic(ConfigPath, json);
+    }
 
     /// <summary>
     /// 把旧配置里的明文云端 API Key 迁移成 DPAPI 密文，返回是否真的发生了迁移。

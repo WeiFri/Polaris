@@ -183,7 +183,8 @@ public sealed class LlmClient : IDisposable
             var first = choices[0];
             string? content = null;
 
-            if (first.TryGetProperty("message", out var message)
+            if (first.ValueKind == JsonValueKind.Object
+                && first.TryGetProperty("message", out var message)
                 && message.ValueKind == JsonValueKind.Object
                 && message.TryGetProperty("content", out var contentElement)
                 && contentElement.ValueKind == JsonValueKind.String)
@@ -194,7 +195,10 @@ public sealed class LlmClient : IDisposable
             if (string.IsNullOrWhiteSpace(content))
                 throw new LlmException("模型返回内容为空");
 
+            // 字段类型不对（数字、对象等）时 GetString 会抛 InvalidOperationException，
+            // 这里只认字符串，其余一律当作没有该字段。
             var model = root.TryGetProperty("model", out var modelElement)
+                && modelElement.ValueKind == JsonValueKind.String
                 ? modelElement.GetString() ?? string.Empty
                 : string.Empty;
 

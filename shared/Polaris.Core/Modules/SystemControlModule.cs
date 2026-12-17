@@ -177,6 +177,24 @@ public sealed class SystemControlModule : ModuleBase
         if (!TryParseAction(task.Action, out _))
             return CommandResult.Fail($"不支持的动作：{task.Action}");
 
+        task.Mode = (task.Mode ?? string.Empty).Trim().ToLowerInvariant();
+
+        // 倒计时从"现在"开始计时，并立刻落成绝对截止时间：
+        // 之后重启程序或改别的配置都不会让它重新计时，更不会在下次开机时突然开始倒计时。
+        if (task.Mode == "countdown")
+        {
+            task.DelaySeconds = Math.Clamp(task.DelaySeconds, 1, 604800);
+            task.OnceAt = DateTime.Now.AddSeconds(task.DelaySeconds);
+        }
+
+        if (!TryValidateSchedule(task, out var reason))
+            return CommandResult.Fail(reason);
+
+        if (task.Mode == "once" && task.OnceAt <= DateTime.Now)
+            return CommandResult.Fail("指定时间必须晚于当前时间");
+
+        task.DaysOfWeek = ScheduleTime.NormalizeDays(task.DaysOfWeek);
+
         var edited = Context.ConfigManager.CloneCurrent();
         edited.ScheduledTasks.RemoveAll(t => t.Id == task.Id);
         edited.ScheduledTasks.Add(task);
@@ -199,20 +217,85 @@ public sealed class SystemControlModule : ModuleBase
 
     private IReadOnlyList<object> GetTaskSnapshot()
     {
+        var nextRuns = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
         lock (_lock)
         {
-            return _tasks.Select(t => (object)new
+            foreach (var t in _tasks) nextRuns[t.Definition.Id] = t.NextRun;
+        }
+
+        // 以配置为准：没在运行的任务（已停用、时间无效）也列出来，界面才能看到并删除
+        return Context.Config.ScheduledTasks
+            .Select(def => (object)new
             {
-                t.Definition.Id,
-                t.Definition.Name,
-                t.Definition.Action,
-                t.Definition.Mode,
-                t.Definition.DelaySeconds,
-                t.Definition.DailyTime,
-                t.Definition.OnceAt,
-                t.Definition.Enabled,
-                nextRun = t.NextRun
-            }).ToList();
+                def.Id,
+                def.Name,
+                def.Action,
+                def.Mode,
+                def.DelaySeconds,
+                def.DailyTime,
+                def.DaysOfWeek,
+                def.OnceAt,
+                def.Enabled,
+                nextRun = nextRuns.TryGetValue(def.Id, out var next) ? next : null
+            })
+            .ToList();
+    }
+
+    /// <summary>
+    /// 校验定时任务的模式与时间。无效的任务不会执行：电源动作一旦误触发就是关机，
+    /// 所以这里宁可拒绝，也不做"猜一个默认值"之类的回落。
+    /// </summary>
+    internal static bool TryValidateSchedule(ScheduledTaskDefinition task, out string reason)
+    {
+        reason = string.Empty;
+        if (task == null)
+        {
+            reason = "缺少定时任务";
+            return false;
+        }
+
+        switch (task.Mode)
+        {
+            case "countdown":
+                if (task.OnceAt == null)
+                {
+                    reason = "倒计时任务缺少截止时间（旧版本遗留），请删除后重新创建";
+                    return false;
+                }
+                return true;
+
+            case "once":
+                if (task.OnceAt == null)
+                {
+                    reason = "指定时间模式必须提供执行时间";
+                    return false;
+                }
+                return true;
+
+            case "daily":
+                if (!ScheduleTime.TryParseTimeOfDay(task.DailyTime, out _))
+                {
+                    reason = "执行时间格式应为 HH:mm";
+                    return false;
+                }
+                return true;
+
+            case "weekly":
+                if (!ScheduleTime.TryParseTimeOfDay(task.DailyTime, out _))
+                {
+                    reason = "执行时间格式应为 HH:mm";
+                    return false;
+                }
+                if (ScheduleTime.NormalizeDays(task.DaysOfWeek).Count == 0)
+                {
+                    reason = "每周模式必须至少选择一个星期";
+                    return false;
+                }
+                return true;
+
+            default:
+                reason = $"不支持的模式：{task.Mode}";
+                return false;
         }
     }
 
@@ -232,8 +315,17 @@ public sealed class SystemControlModule : ModuleBase
                     continue;
                 }
 
+                if (!TryValidateSchedule(def, out var reason))
+                {
+                    Context.Log.Warn(Id, $"定时任务 {def.Name} 无效，已忽略：{reason}");
+                    continue;
+                }
+
                 var runtime = new ScheduledTaskRuntime { Definition = def };
                 _tasks.Add(runtime);
+                // 同步算好下次执行时间：界面立刻就能看到，不依赖后台任务抢到时间片
+                runtime.NextRun = ScheduleTime.NextRun(
+                    def.Mode, def.DailyTime, def.OnceAt, def.DaysOfWeek, DateTime.Now);
                 runtime.Runner = Task.Run(() => RunTaskAsync(runtime, runtime.Cts.Token));
                 count++;
             }
@@ -244,28 +336,40 @@ public sealed class SystemControlModule : ModuleBase
 
     private async Task RunTaskAsync(ScheduledTaskRuntime runtime, CancellationToken ct)
     {
+        var def = runtime.Definition;
+
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var delay = ComputeDelay(runtime.Definition, out var next);
+                var next = ScheduleTime.NextRun(def.Mode, def.DailyTime, def.OnceAt, def.DaysOfWeek, DateTime.Now);
                 runtime.NextRun = next;
 
-                if (delay == null)
+                if (next == null)
                 {
-                    Context.Log.Info(Id, $"定时任务 {runtime.Definition.Name} 已过期或时间无效，不再执行");
+                    Context.Log.Info(Id, $"定时任务 {def.Name} 已过期或时间无效，不再执行");
                     return;
                 }
 
-                await Task.Delay(delay.Value, ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return;
+                // 分段等待到点；到点时电脑在休眠或程序被挂起，视为错过，不补执行（避免刚唤醒就关机）
+                if (!await ScheduleTime.WaitUntilAsync(next.Value, ct).ConfigureAwait(false))
+                {
+                    Context.Log.Warn(Id,
+                        $"定时任务 {def.Name} 错过了 {next.Value:yyyy-MM-dd HH:mm}（到点时程序未运行或电脑在休眠），本次不执行");
+                    continue;
+                }
 
-                Context.Log.Info(Id, $"定时任务触发：{runtime.Definition.Name} → {runtime.Definition.Action}");
+                Context.Log.Info(Id, $"定时任务触发：{def.Name} → {def.Action}");
                 // 定时任务到点立即执行，不再叠加倒计时
-                ExecutePowerCommand(runtime.Definition.Action, null, timeoutOverride: 0);
+                var result = ExecutePowerCommand(def.Action, null, timeoutOverride: 0);
+                if (!result.Success) Context.Log.Warn(Id, $"定时任务 {def.Name} 执行失败：{result.Message}");
 
-                // countdown / once 只执行一次；daily 继续循环等待下一次
-                if (runtime.Definition.Mode != "daily") return;
+                // countdown / once 只执行一次；daily / weekly 继续循环等待下一次
+                if (!ScheduleTime.IsRepeating(def.Mode))
+                {
+                    runtime.NextRun = null;
+                    return;
+                }
             }
         }
         catch (OperationCanceledException)
@@ -274,42 +378,7 @@ public sealed class SystemControlModule : ModuleBase
         }
         catch (Exception ex)
         {
-            Context.Log.Error(Id, $"定时任务 {runtime.Definition.Name} 执行失败", ex);
-        }
-    }
-
-    /// <summary>计算距离下次执行的等待时间；返回 null 表示不再执行。</summary>
-    private static TimeSpan? ComputeDelay(ScheduledTaskDefinition def, out DateTime? next)
-    {
-        next = null;
-        var now = DateTime.Now;
-
-        switch (def.Mode)
-        {
-            case "countdown":
-            {
-                var seconds = Math.Max(1, def.DelaySeconds);
-                next = now.AddSeconds(seconds);
-                return TimeSpan.FromSeconds(seconds);
-            }
-
-            case "daily":
-            {
-                if (!TimeSpan.TryParse(def.DailyTime, out var timeOfDay)) timeOfDay = TimeSpan.FromHours(23);
-                var today = now.Date + timeOfDay;
-                next = today > now ? today : today.AddDays(1);
-                return next.Value - now;
-            }
-
-            case "once":
-            {
-                if (def.OnceAt == null) return null;
-                next = def.OnceAt;
-                return def.OnceAt > now ? def.OnceAt.Value - now : null;
-            }
-
-            default:
-                return null;
+            Context.Log.Error(Id, $"定时任务 {def.Name} 执行失败", ex);
         }
     }
 

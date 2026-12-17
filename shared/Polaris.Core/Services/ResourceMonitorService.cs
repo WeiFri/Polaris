@@ -73,9 +73,15 @@ public sealed class ResourceMonitorService : IDisposable
     // 进程元数据缓存（慢路径，由后台线程写入，采样循环只读）
     private readonly ConcurrentDictionary<int, ProcessMeta> _meta = new();
 
-    // 待采集元数据的 PID 队列：把慢路径彻底移出采样循环
-    private readonly Channel<int> _metaChannel = Channel.CreateUnbounded<int>(
-        new UnboundedChannelOptions { SingleReader = true });
+    // 待采集元数据的 PID 队列：把慢路径彻底移出采样循环。
+    // 有界 + 丢弃最旧：元数据线程卡在某个无响应窗口上时，队列不会无限增长；
+    // 被丢掉的 PID 下一次扫描会重新排队（缓存里没有就会再写一次）。
+    private readonly Channel<int> _metaChannel = Channel.CreateBounded<int>(
+        new BoundedChannelOptions(4096)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropOldest
+        });
 
     private ulong _prevIdle, _prevKernel, _prevUser;
     private bool _hasPrevCpu;

@@ -94,15 +94,24 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(IsCountdownMode));
                 OnPropertyChanged(nameof(IsDailyMode));
+                OnPropertyChanged(nameof(IsWeeklyMode));
+                OnPropertyChanged(nameof(IsClockMode));
                 OnPropertyChanged(nameof(IsOnceMode));
             }
         }
     }
 
-    // 三种模式互斥：界面只显示当前模式对应的输入框，避免填错字段
+    // 四种模式互斥：界面只显示当前模式对应的输入框，避免填错字段
     public bool IsCountdownMode => _taskMode == "countdown";
     public bool IsDailyMode => _taskMode == "daily";
+    public bool IsWeeklyMode => _taskMode == "weekly";
     public bool IsOnceMode => _taskMode == "once";
+
+    /// <summary>每天定点与每周指定日共用同一个"执行时间"输入框。</summary>
+    public bool IsClockMode => _taskMode is "daily" or "weekly";
+
+    /// <summary>每周模式可勾选的星期（周一到周日，默认勾选今天）。</summary>
+    public IReadOnlyList<DayOption> Days { get; } = DayOption.CreateDefault();
 
     public double DelaySeconds { get => _delaySeconds; set => SetProperty(ref _delaySeconds, value); }
     public string DailyTime { get => _dailyTime; set => SetProperty(ref _dailyTime, value); }
@@ -129,6 +138,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     {
         new OptionItem("countdown", "倒计时"),
         new OptionItem("daily", "每天定点"),
+        new OptionItem("weekly", "每周指定日"),
         new OptionItem("once", "指定时间")
     };
 
@@ -362,6 +372,21 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             }
             onceAt = parsed;
         }
+        else if (IsClockMode && !ScheduleTime.TryParseTimeOfDay(DailyTime, out _))
+        {
+            StatusMessage = "执行时间格式应为 HH:mm，例如 23:00";
+            return;
+        }
+
+        var days = IsWeeklyMode
+            ? Days.Where(d => d.IsSelected).Select(d => d.Day).ToList()
+            : new List<int>();
+
+        if (IsWeeklyMode && days.Count == 0)
+        {
+            StatusMessage = "请至少勾选一个星期";
+            return;
+        }
 
         var definition = new ScheduledTaskDefinition
         {
@@ -371,6 +396,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             Mode = TaskMode,
             DelaySeconds = (int)Math.Clamp(DelaySeconds, 1, 604800),
             DailyTime = DailyTime,
+            DaysOfWeek = days,
             OnceAt = onceAt,
             Enabled = true
         };
@@ -444,13 +470,8 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static string Describe(TaskInfoDto t) => t.Mode switch
-    {
-        "countdown" => $"倒计时 {t.DelaySeconds} 秒",
-        "daily" => $"每天 {t.DailyTime}",
-        "once" => $"一次 {t.OnceAt:yyyy-MM-dd HH:mm}",
-        _ => t.Mode
-    };
+    private static string Describe(TaskInfoDto t)
+        => ScheduleTime.Describe(t.Mode, t.DailyTime, t.OnceAt, t.DaysOfWeek, t.DelaySeconds);
 
     private void AddLog(string message)
         => AppServices.RunOnUi(() => ActionLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {message}"));
@@ -474,6 +495,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
         public string Mode { get; set; } = string.Empty;
         public int DelaySeconds { get; set; }
         public string DailyTime { get; set; } = string.Empty;
+        public List<int> DaysOfWeek { get; set; } = new();
         public DateTime? OnceAt { get; set; }
         public bool Enabled { get; set; }
         public DateTime? NextRun { get; set; }

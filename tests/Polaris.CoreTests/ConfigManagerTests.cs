@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using SmartPCManager.Config;
 using SmartPCManager.Native;
 using Xunit;
@@ -405,5 +406,35 @@ public sealed class ConfigManagerTests : IDisposable
         Assert.False(config.General.EnablePlugins);
         Assert.Equal("http://127.0.0.1:8080", new ConfigManager(manager.ConfigPath).Load().Cloud.ServerUrl);
         Assert.Contains("已恢复默认配置", reasons);
+    }
+
+    [Fact]
+    public void Replace_ConcurrentFromManyThreads_NeverThrowsAndKeepsFileValid()
+    {
+        var manager = NewManager();
+        manager.Load();
+
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+
+        Parallel.For(0, 64, i =>
+        {
+            try
+            {
+                var edited = manager.CloneCurrent();
+                edited.General.LogRetentionDays = 1 + i % 7;
+                manager.Replace(edited, "并发保存");
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex);
+            }
+        });
+
+        // 修复前：两个线程同时写 config.json.tmp 会抛 IOException（文件被占用）
+        Assert.Empty(errors);
+
+        // 文件仍是合法配置
+        var reloaded = new ConfigManager(manager.ConfigPath).Load();
+        Assert.InRange(reloaded.General.LogRetentionDays, 1, 7);
     }
 }

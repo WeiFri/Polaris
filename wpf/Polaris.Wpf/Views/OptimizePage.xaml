@@ -237,6 +237,21 @@
                                     VerticalAlignment="Bottom" />
                         </StackPanel>
 
+                        <!-- 每周指定日：勾选要执行的星期（默认勾选今天） -->
+                        <ItemsControl ItemsSource="{Binding Schedule.Days}"
+                                      Visibility="{Binding Schedule.IsWeekly, Converter={StaticResource BoolToVisibility}}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" controls:Spacing.Value="12" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
                         <TextBlock Text="暂无定时任务。" Opacity="0.6"
                                    Visibility="{Binding Schedule.HasItems, Converter={StaticResource BoolToVisibilityInverse}}" />
 

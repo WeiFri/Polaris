@@ -43,15 +43,26 @@ public interface ILogSink
 /// </summary>
 public sealed class LogService : ILogSink
 {
-    /// <summary>敏感信息脱敏：日志里不出现 API Key / Token / 密码等凭据。</summary>
+    /// <summary>
+    /// 敏感信息脱敏：日志里不出现 API Key / Token / 密码等凭据。
+    /// 两种写法都要盖住：
+    /// 1) "api_key=xxx"、"Authorization: Bearer xxx"（冒号后面可能先跟一个方案名）；
+    /// 2) 单独出现的 "Bearer xxxxxxxx"（前面没有键名）。
+    /// 原来的写法只盖住 "Authorization: " 后面的第一个词，"Bearer" 被当成值，
+    /// 真正的令牌反而原样写进了日志。
+    /// </summary>
     private static readonly Regex SecretPattern = new(
-        @"(?i)((?:api[_-]?key|x-api-key|authorization|bearer|token|secret|password)\s*[:=]\s*[""']?)([^\s""',;]{4,})",
+        @"(?i)((?:api[_-]?key|x-api-key|authorization|bearer|token|secret|password)\s*[:=]\s*[""']?(?:(?:bearer|basic|token)\s+)?)([^\s""',;]{4,})"
+        + @"|(?i)((?:bearer|basic)\s+)([A-Za-z0-9._\-+/=]{8,})",
         RegexOptions.Compiled);
 
     private readonly object _lock = new();
     private readonly LinkedList<LogEntry> _entries = new();
     private readonly string _logDirectory;
     private const int MaxEntries = 500;
+
+    /// <summary>写文件用的全局锁：可能有多个日志实例指向同一个目录。</summary>
+    private static readonly object FileLock = new();
 
     public bool WriteToFile { get; set; } = true;
 
@@ -96,7 +107,7 @@ public sealed class LogService : ILogSink
     {
         if (string.IsNullOrEmpty(message)) return message;
 
-        try { return SecretPattern.Replace(message, "$1***"); }
+        try { return SecretPattern.Replace(message, "$1$3***"); }
         catch { return message; }
     }
 
@@ -105,13 +116,21 @@ public sealed class LogService : ILogSink
         try
         {
             Directory.CreateDirectory(_logDirectory);
-            var file = Path.Combine(_logDirectory, $"app-{DateTime.Now:yyyyMMdd}.log");
+            var file = Path.Combine(_logDirectory, $"app-{entry.Time:yyyyMMdd}.log");
             var line = string.Format(
                 CultureInfo.InvariantCulture,
                 "{0:yyyy-MM-dd HH:mm:ss.fff} [{1,-5}] [{2}] {3}",
                 entry.Time, entry.Level, entry.Source, entry.Message);
 
-            File.AppendAllText(file, line + Environment.NewLine, new UTF8Encoding(false));
+            // 多线程同时写同一个文件：AppendAllText 打开文件时只允许别的进程读，
+            // 并发打开会抛 IOException，整行就被 catch 吞掉了（表现为日志偶发缺行）。
+            // 写文件不放在 _lock 里：磁盘慢的时候不该卡住界面读日志。
+            lock (FileLock)
+            {
+                using var stream = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+                writer.WriteLine(line);
+            }
         }
         catch
         {
@@ -141,7 +160,8 @@ public sealed class LogService : ILogSink
     }
 
     /// <summary>按保留天数清理历史日志文件。</summary>
-    public void PurgeOldFiles(int retentionDays)    {
+    public void PurgeOldFiles(int retentionDays)
+    {
         try
         {
             if (!Directory.Exists(_logDirectory)) return;

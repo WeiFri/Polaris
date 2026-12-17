@@ -336,9 +336,26 @@ public sealed class ModuleManager : IAsyncDisposable
             return CommandResult.Fail($"模块 {moduleId} 当前状态为 {module.State}，不可执行命令");
 
         _log.Info("ModuleManager", $"执行命令 {moduleId}/{command}");
-        var result = await module.ExecuteAsync(command, args, ct).ConfigureAwait(false);
-        _log.Info("ModuleManager", $"命令 {moduleId}/{command} 结果：{(result.Success ? "成功" : "失败")} {result.Message}");
-        return result;
+
+        try
+        {
+            var result = await module.ExecuteAsync(command, args, ct).ConfigureAwait(false);
+            _log.Info("ModuleManager", $"命令 {moduleId}/{command} 结果：{(result.Success ? "成功" : "失败")} {result.Message}");
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消照常往上抛
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // 内置模块都走 ModuleBase，异常已经在那里转成失败回执；
+            // 这里是给直接实现 IModule 的插件兜底：插件抛出的异常不能让界面按钮（async void）
+            // 只写进日志、用户看不到任何反馈。
+            _log.Error("ModuleManager", $"命令 {moduleId}/{command} 执行异常", ex);
+            return CommandResult.Fail($"命令执行异常：{ex.Message}");
+        }
     }
 
     public async ValueTask DisposeAsync()

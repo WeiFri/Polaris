@@ -200,25 +200,36 @@ public sealed class SchedulerModule : ModuleBase
             return false;
         }
 
-        if (action.Mode is not ("daily" or "once"))
+        if (action.Mode is not ("daily" or "weekly" or "once"))
         {
-            reason = "模式只能是 daily（每天定点）或 once（指定时间点）";
+            reason = "模式只能是 daily（每天定点）、weekly（每周指定日）或 once（指定时间点）";
             return false;
         }
 
-        if (action.Mode == "once" && action.OnceAt == null)
+        if (action.Mode == "once")
         {
-            reason = "指定时间点模式必须提供 onceAt";
-            return false;
+            if (action.OnceAt == null)
+            {
+                reason = "指定时间点模式必须提供 onceAt";
+                return false;
+            }
+        }
+        else
+        {
+            if (!ScheduleService.TryParseDailyTime(action.DailyTime, out _))
+            {
+                reason = "执行时间格式应为 HH:mm";
+                return false;
+            }
+
+            if (action.Mode == "weekly" && ScheduleTime.NormalizeDays(action.DaysOfWeek).Count == 0)
+            {
+                reason = "每周模式必须至少选择一个星期";
+                return false;
+            }
         }
 
-        if (!ScheduleService.TryParseDailyTime(action.DailyTime, out _))
-        {
-            reason = "执行时间格式应为 HH:mm";
-            return false;
-        }
-
-        if (action.ArgsJson.Length > MaxArgsLength)
+        if ((action.ArgsJson?.Length ?? 0) > MaxArgsLength)
         {
             reason = "参数过长";
             return false;
@@ -298,7 +309,8 @@ public sealed class SchedulerModule : ModuleBase
         return Context.Config.ScheduledActions
             .Select(a => new ScheduledActionSnapshot(
                 a.Id, a.Name, a.ModuleId, a.Command, a.Mode, a.DailyTime, a.OnceAt, a.Enabled, a.ArgsJson,
-                a.Enabled && nextRuns.TryGetValue(a.Id, out var next) ? next : null))
+                a.Enabled && nextRuns.TryGetValue(a.Id, out var next) ? next : null,
+                ScheduleTime.NormalizeDays(a.DaysOfWeek)))
             .ToList();
     }
 }

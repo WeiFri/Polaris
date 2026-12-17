@@ -105,7 +105,7 @@
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel controls:Spacing.Value="12">
                         <TextBlock Text="定时任务" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="需要「每天定点」「倒计时」或多个任务并存时用这里；只想关一次机用上面的卡片更省事。"
+                        <TextBlock Text="需要「每天定点」「每周指定日」「倒计时」或多个任务并存时用这里；只想关一次机用上面的卡片更省事。"
                                    Style="{StaticResource MutedTextStyle}"
                                    TextWrapping="Wrap" />
 
@@ -132,14 +132,14 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <!-- 只显示当前模式对应的输入框：三个字段互斥，同时摆出来容易填错 -->
+                        <!-- 只显示当前模式对应的输入框：四个字段互斥，同时摆出来容易填错 -->
                         <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
                             <StackPanel Visibility="{Binding IsCountdownMode, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="倒计时秒数" Style="{StaticResource LabelTextStyle}" />
                                 <TextBox Text="{Binding DelaySeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="240" />
                             </StackPanel>
-                            <StackPanel Visibility="{Binding IsDailyMode, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="每天执行时间（HH:mm）" Style="{StaticResource LabelTextStyle}" />
+                            <StackPanel Visibility="{Binding IsClockMode, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="执行时间（HH:mm）" Style="{StaticResource LabelTextStyle}" />
                                 <TextBox Text="{Binding DailyTime, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="180" />
                             </StackPanel>
                             <StackPanel Visibility="{Binding IsOnceMode, Converter={StaticResource BoolToVisibility}}">
@@ -147,6 +147,21 @@
                                 <TextBox Text="{Binding OnceAtText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="260" />
                             </StackPanel>
                         </StackPanel>
+
+                        <!-- 每周指定日：勾选要执行的星期（默认勾选今天） -->
+                        <ItemsControl ItemsSource="{Binding Days}"
+                                      Visibility="{Binding IsWeeklyMode, Converter={StaticResource BoolToVisibility}}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" controls:Spacing.Value="12" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
 
                         <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
                             <Button Content="新增任务"
@@ -165,7 +180,7 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="200" />
                                 <ColumnDefinition Width="140" />
-                                <ColumnDefinition Width="200" />
+                                <ColumnDefinition Width="260" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -183,13 +198,14 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="200" />
                                             <ColumnDefinition Width="140" />
-                                            <ColumnDefinition Width="200" />
+                                            <ColumnDefinition Width="260" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding Name}" />
                                         <TextBlock Grid.Column="1" Text="{Binding Action}" Opacity="0.8" />
-                                        <TextBlock Grid.Column="2" Text="{Binding Detail}" Opacity="0.8" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Detail}" Opacity="0.8"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="3" Text="{Binding NextRunText}" Opacity="0.8" />
                                         <Button Grid.Column="4" Content="删除" Click="RemoveTask_Click" />
                                     </Grid>

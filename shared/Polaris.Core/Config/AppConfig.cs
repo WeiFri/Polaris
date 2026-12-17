@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SmartPCManager.Services;
 
 namespace SmartPCManager.Config;
 
@@ -44,6 +45,22 @@ public sealed class AppConfig
     /// <summary>把异常值拉回合理区间，防止外部导入的坏配置导致异常行为。</summary>
     public void Validate()
     {
+        // 显式写成 null 的节点按默认值处理：否则下面的遍历会抛异常，整份配置会被当成"损坏"而重置
+        General ??= new GeneralSettings();
+        Monitor ??= new MonitorSettings();
+        Optimization ??= new OptimizationSettings();
+        Cleaner ??= new CleanerSettings();
+        SystemControl ??= new SystemControlSettings();
+        Cloud ??= new CloudSettings();
+        Limiter ??= new LimiterSettings();
+        Ai ??= new AiSettings();
+        ProcessWhitelist ??= new List<string>();
+        CustomCleanItems ??= new List<CleanItemDefinition>();
+        ScheduledTasks ??= new List<ScheduledTaskDefinition>();
+        Limiter.Rules ??= new List<LimitRuleDefinition>();
+        Cleaner.EnabledItemIds ??= new List<string>();
+        Optimization.ServicesToStop ??= new List<string>();
+
         Monitor.SampleIntervalMs = Clamp(Monitor.SampleIntervalMs, 250, 10000);
         Monitor.IdleSampleIntervalMs = Clamp(Monitor.IdleSampleIntervalMs, 250, 60000);
         Monitor.ProcessScanIntervalMs = Clamp(Monitor.ProcessScanIntervalMs, 1000, 60000);
@@ -109,7 +126,11 @@ public sealed class AppConfig
         {
             task.DelaySeconds = Clamp(task.DelaySeconds, 1, 604800);
             if (string.IsNullOrWhiteSpace(task.Action)) task.Action = "shutdown";
-            if (task.Mode is not ("countdown" or "daily" or "once")) task.Mode = "countdown";
+            // 未知模式不能回落到倒计时：导入一份写错模式的配置，就可能在开机后自动关机。
+            // 回落成 once 后没有执行时间，模块会忽略它并写日志，不会触发任何电源动作。
+            task.Mode = (task.Mode ?? string.Empty).Trim().ToLowerInvariant();
+            if (task.Mode is not ("countdown" or "daily" or "once" or "weekly")) task.Mode = "once";
+            task.DaysOfWeek = ScheduleTime.NormalizeDays(task.DaysOfWeek);
         }
 
         // 定时动作只做结构性清洗；"允许执行哪些命令"由 SchedulerModule 的白名单负责
@@ -118,8 +139,10 @@ public sealed class AppConfig
             || string.IsNullOrWhiteSpace(a.ModuleId) || string.IsNullOrWhiteSpace(a.Command));
         foreach (var action in ScheduledActions)
         {
-            if (action.Mode is not ("daily" or "once")) action.Mode = "daily";
+            action.Mode = (action.Mode ?? string.Empty).Trim().ToLowerInvariant();
+            if (action.Mode is not ("daily" or "once" or "weekly")) action.Mode = "daily";
             if (string.IsNullOrWhiteSpace(action.Name)) action.Name = $"{action.ModuleId}/{action.Command}";
+            action.DaysOfWeek = ScheduleTime.NormalizeDays(action.DaysOfWeek);
         }
     }
 
@@ -276,11 +299,19 @@ public sealed class ScheduledTaskDefinition
     public string Name { get; set; } = string.Empty;
     /// <summary>shutdown / restart / hibernate / sleep / logoff / lock</summary>
     public string Action { get; set; } = "shutdown";
-    /// <summary>countdown（倒计时） / daily（每天定点） / once（指定时间点）</summary>
+    /// <summary>countdown（倒计时） / daily（每天定点） / weekly（每周指定日） / once（指定时间点）</summary>
     public string Mode { get; set; } = "countdown";
     public int DelaySeconds { get; set; } = 3600;
-    /// <summary>daily 模式的执行时间，格式 HH:mm。</summary>
+    /// <summary>daily / weekly 模式的执行时间，格式 HH:mm。</summary>
     public string DailyTime { get; set; } = "23:00";
+    /// <summary>
+    /// weekly 模式的执行日，取值与 DayOfWeek 一致（0=周日 … 6=周六），可多选；其他模式忽略。
+    /// </summary>
+    public List<int> DaysOfWeek { get; set; } = new();
+    /// <summary>
+    /// once 模式的执行时间；countdown 模式在创建时由程序填入"现在 + DelaySeconds"的截止时间，
+    /// 之后只认这个绝对时间，重启程序或改配置都不会让它重新计时。
+    /// </summary>
     public DateTime? OnceAt { get; set; }
     public bool Enabled { get; set; } = true;
 }
@@ -303,11 +334,16 @@ public sealed class ScheduledActionDefinition
     /// <summary>传给命令的 JSON 参数（对象）；留空表示不带参数。</summary>
     public string ArgsJson { get; set; } = string.Empty;
 
-    /// <summary>daily（每天定点） / once（指定时间点）。</summary>
+    /// <summary>daily（每天定点） / weekly（每周指定日） / once（指定时间点）。</summary>
     public string Mode { get; set; } = "daily";
 
-    /// <summary>daily 模式的执行时间，格式 HH:mm。</summary>
+    /// <summary>daily / weekly 模式的执行时间，格式 HH:mm。</summary>
     public string DailyTime { get; set; } = "03:00";
+
+    /// <summary>
+    /// weekly 模式的执行日，取值与 DayOfWeek 一致（0=周日 … 6=周六），可多选；其他模式忽略。
+    /// </summary>
+    public List<int> DaysOfWeek { get; set; } = new();
 
     /// <summary>once 模式的执行时间。</summary>
     public DateTime? OnceAt { get; set; }

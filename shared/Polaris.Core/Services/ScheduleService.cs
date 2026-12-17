@@ -16,7 +16,7 @@ public sealed record ScheduledActionTriggeredEvent(
 /// <summary>一条定时动作的运行快照（配置 + 下次执行时间）。</summary>
 public sealed record ScheduledActionSnapshot(
     string Id, string Name, string ModuleId, string Command, string Mode, string DailyTime,
-    DateTime? OnceAt, bool Enabled, string ArgsJson, DateTime? NextRun);
+    DateTime? OnceAt, bool Enabled, string ArgsJson, DateTime? NextRun, IReadOnlyList<int> DaysOfWeek);
 
 /// <summary>
 /// 通用定时服务：按配置在进程内定时调用模块命令。
@@ -28,12 +28,12 @@ public sealed record ScheduledActionSnapshot(
 /// 1) 分段等待：每段最多 1 分钟，醒来后按"现在"重新算剩余时间。
 ///    系统时间被改（夏令时、手动校时）时不会等到第二天才纠正。
 /// 2) 同一个动作不并发执行：上一次还没跑完（例如清理磁盘很慢）就跳过这一次并记日志。
+///
+/// 时间计算统一走 <see cref="ScheduleTime"/>，与电源定时任务保持一致。
 /// </summary>
 public sealed class ScheduleService : IDisposable
 {
     private const string Source = "ScheduleService";
-
-    private static readonly TimeSpan MaxWaitStep = TimeSpan.FromMinutes(1);
 
     private readonly ILogSink _log;
     private readonly Func<string, string, JsonElement?, CancellationToken, Task<CommandResult>> _dispatch;
@@ -41,6 +41,14 @@ public sealed class ScheduleService : IDisposable
 
     private readonly object _lock = new();
     private readonly List<Runtime> _runtimes = new();
+
+    /// <summary>
+    /// 正在执行的动作（按动作 Id）。并发保护记在服务上而不是记在 Runtime 上：
+    /// 配置一变就会重建 Runtime，只看 Runtime 自己的标志位的话，
+    /// 上一次执行还没跑完时，新的定时或"立即执行"会重复触发同一个动作。
+    /// </summary>
+    private readonly HashSet<string> _runningIds = new(StringComparer.OrdinalIgnoreCase);
+
     private CancellationTokenSource? _cts;
     private bool _disposed;
 
@@ -113,34 +121,16 @@ public sealed class ScheduleService : IDisposable
 
     /// <summary>解析每日执行时间（HH:mm）。只接受 00:00–23:59，避免 "3" 被当成 3 天。</summary>
     public static bool TryParseDailyTime(string? text, out TimeSpan timeOfDay)
-    {
-        timeOfDay = default;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        if (!TimeSpan.TryParse(text.Trim(), out var parsed)) return false;
-        if (parsed < TimeSpan.Zero || parsed >= TimeSpan.FromDays(1)) return false;
+        => ScheduleTime.TryParseTimeOfDay(text, out timeOfDay);
 
-        timeOfDay = parsed;
-        return true;
-    }
-
-    /// <summary>计算距离下次执行的等待时间；返回 null 表示不再执行。</summary>
+    /// <summary>
+    /// 计算距离下次执行的等待时间；返回 null 表示不再执行。
+    /// 支持 daily / weekly / once，时间无效或一次性动作已过期时返回 null（不再悄悄回落到 03:00）。
+    /// </summary>
     public static TimeSpan? ComputeDelay(ScheduledActionDefinition def, out DateTime? next)
     {
-        next = null;
-        var now = DateTime.Now;
-
-        if (string.Equals(def.Mode, "once", StringComparison.OrdinalIgnoreCase))
-        {
-            if (def.OnceAt == null) return null;
-            next = def.OnceAt;
-            return def.OnceAt > now ? def.OnceAt.Value - now : null;
-        }
-
-        // daily（默认）
-        if (!TryParseDailyTime(def.DailyTime, out var timeOfDay)) timeOfDay = TimeSpan.FromHours(3);
-        var today = now.Date + timeOfDay;
-        next = today > now ? today : today.AddDays(1);
-        return next.Value - now;
+        next = ScheduleTime.NextRun(def.Mode, def.DailyTime, def.OnceAt, def.DaysOfWeek, DateTime.Now);
+        return next == null ? null : next.Value - DateTime.Now;
     }
 
     public void Dispose()
@@ -160,29 +150,27 @@ public sealed class ScheduleService : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                var delay = ComputeDelay(def, out var next);
+                var next = ScheduleTime.NextRun(def.Mode, def.DailyTime, def.OnceAt, def.DaysOfWeek, DateTime.Now);
                 runtime.NextRun = next;
 
-                if (delay == null || next == null)
+                if (next == null)
                 {
                     _log.Info(Source, $"定时动作 {def.Name} 的时间已过或无效，不再执行");
                     return;
                 }
 
-                // 分段等待：每段最多 1 分钟，醒来后按"现在"重新算剩余时间
-                while (!ct.IsCancellationRequested)
+                // 分段等待到点；到点时电脑在休眠或程序被挂起，视为错过，不补执行
+                if (!await ScheduleTime.WaitUntilAsync(next.Value, ct).ConfigureAwait(false))
                 {
-                    var remaining = next.Value - DateTime.Now;
-                    if (remaining <= TimeSpan.Zero) break;
-                    await Task.Delay(remaining < MaxWaitStep ? remaining : MaxWaitStep, ct).ConfigureAwait(false);
+                    _log.Warn(Source,
+                        $"定时动作 {def.Name} 错过了 {next.Value:yyyy-MM-dd HH:mm}（到点时程序未运行或电脑在休眠），本次不执行");
+                    continue;
                 }
-
-                if (ct.IsCancellationRequested) return;
 
                 await TriggerAsync(runtime, ct, manual: false).ConfigureAwait(false);
 
-                // once 只执行一次；daily 继续等下一次
-                if (!string.Equals(def.Mode, "daily", StringComparison.OrdinalIgnoreCase))
+                // once 只执行一次；daily / weekly 继续等下一次
+                if (!ScheduleTime.IsRepeating(def.Mode))
                 {
                     runtime.NextRun = null;
                     return;
@@ -203,7 +191,10 @@ public sealed class ScheduleService : IDisposable
     {
         var def = runtime.Definition;
 
-        if (Interlocked.CompareExchange(ref runtime.Running, 1, 0) != 0)
+        bool acquired;
+        lock (_lock) acquired = _runningIds.Add(runtime.Key);
+
+        if (!acquired)
         {
             var busy = CommandResult.Fail($"定时动作 {def.Name} 上一次执行尚未结束，已跳过");
             _log.Warn(Source, busy.Message);
@@ -234,7 +225,7 @@ public sealed class ScheduleService : IDisposable
         }
         finally
         {
-            Interlocked.Exchange(ref runtime.Running, 0);
+            lock (_lock) _runningIds.Remove(runtime.Key);
         }
     }
 
@@ -273,18 +264,24 @@ public sealed class ScheduleService : IDisposable
 
     private sealed class Runtime
     {
-        public Runtime(ScheduledActionDefinition definition) => Definition = definition;
+        public Runtime(ScheduledActionDefinition definition)
+        {
+            Definition = definition;
+            // 跨 Reload 的并发保护按动作 Id 记；没有 Id 的临时动作按实例区分
+            Key = string.IsNullOrWhiteSpace(definition.Id) ? Guid.NewGuid().ToString("N") : definition.Id;
+        }
 
         public ScheduledActionDefinition Definition { get; }
+        public string Key { get; }
         public DateTime? NextRun { get; set; }
-        public int Running;
         public Task? Runner { get; set; }
 
         public ScheduledActionSnapshot ToSnapshot()
         {
             var d = Definition;
             return new ScheduledActionSnapshot(
-                d.Id, d.Name, d.ModuleId, d.Command, d.Mode, d.DailyTime, d.OnceAt, d.Enabled, d.ArgsJson, NextRun);
+                d.Id, d.Name, d.ModuleId, d.Command, d.Mode, d.DailyTime, d.OnceAt, d.Enabled, d.ArgsJson, NextRun,
+                ScheduleTime.NormalizeDays(d.DaysOfWeek));
         }
     }
 }

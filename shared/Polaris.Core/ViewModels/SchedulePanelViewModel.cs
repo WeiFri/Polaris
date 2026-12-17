@@ -47,7 +47,10 @@ public sealed class SchedulePanelViewModel : ObservableObject
     /// <summary>本模块可被定时的动作（来自 SchedulerModule 的白名单）。</summary>
     public IReadOnlyList<SchedulableAction> Actions { get; }
 
-    public IReadOnlyList<string> Modes { get; } = new[] { "每天定点", "指定时间点" };
+    public IReadOnlyList<string> Modes { get; } = new[] { "每天定点", "每周指定日", "指定时间点" };
+
+    /// <summary>每周模式可勾选的星期（周一到周日，默认勾选今天）。</summary>
+    public IReadOnlyList<DayOption> Days { get; } = DayOption.CreateDefault();
 
     public ObservableCollection<RuleOption> Rules { get; } = new();
 
@@ -57,15 +60,21 @@ public sealed class SchedulePanelViewModel : ObservableObject
 
     public bool NeedsRule => CurrentAction?.NeedsRuleId == true;
 
-    public bool IsOnce => _modeIndex == 1;
+    public bool IsWeekly => _modeIndex == 1;
 
-    /// <summary>0=每天定点 1=指定时间点。</summary>
+    public bool IsOnce => _modeIndex == 2;
+
+    /// <summary>0=每天定点 1=每周指定日 2=指定时间点。</summary>
     public int ModeIndex
     {
         get => _modeIndex;
         set
         {
-            if (SetProperty(ref _modeIndex, value)) OnPropertyChanged(nameof(IsOnce));
+            if (SetProperty(ref _modeIndex, value))
+            {
+                OnPropertyChanged(nameof(IsOnce));
+                OnPropertyChanged(nameof(IsWeekly));
+            }
         }
     }
 
@@ -172,13 +181,25 @@ public sealed class SchedulePanelViewModel : ObservableObject
                 return;
             }
 
+            var mode = IsOnce ? "once" : IsWeekly ? "weekly" : "daily";
+            var days = mode == "weekly"
+                ? Days.Where(d => d.IsSelected).Select(d => d.Day).ToList()
+                : new List<int>();
+
+            if (mode == "weekly" && days.Count == 0)
+            {
+                StatusMessage = "请至少勾选一个星期";
+                return;
+            }
+
             var definition = new ScheduledActionDefinition
             {
                 Id = Guid.NewGuid().ToString("N"),
                 ModuleId = action.ModuleId,
                 Command = action.Command,
-                Mode = IsOnce ? "once" : "daily",
+                Mode = mode,
                 DailyTime = timeOfDay.ToString(@"hh\:mm", CultureInfo.InvariantCulture),
+                DaysOfWeek = days,
                 Enabled = true
             };
 
@@ -215,9 +236,8 @@ public sealed class SchedulePanelViewModel : ObservableObject
                 definition.OnceAt = onceAt;
             }
 
-            var when = definition.Mode == "once"
-                ? $"{definition.OnceAt:yyyy-MM-dd HH:mm} 一次"
-                : $"每天 {definition.DailyTime}";
+            var when = ScheduleTime.Describe(
+                definition.Mode, definition.DailyTime, definition.OnceAt, definition.DaysOfWeek, 0);
             definition.Name = $"{(ruleName == null ? action.Display : $"{action.Display}：{ruleName}")}（{when}）";
 
             var args = JsonSerializer.SerializeToElement(definition, ConfigManager.Options);
@@ -276,15 +296,13 @@ public sealed class SchedulePanelViewModel : ObservableObject
 
     private ScheduledActionItem BuildItem(ScheduledActionSnapshot snapshot)
     {
-        var entry = Actions.FirstOrDefault(a =>
-            string.Equals(a.Command, snapshot.Command, StringComparison.OrdinalIgnoreCase));
+        var entry = FindAction(snapshot);
 
         var actionText = entry?.Display ?? $"{snapshot.ModuleId}/{snapshot.Command}";
         if (entry?.NeedsRuleId == true) actionText = $"{actionText}：{DescribeRule(snapshot.ArgsJson)}";
 
-        var scheduleText = string.Equals(snapshot.Mode, "once", StringComparison.OrdinalIgnoreCase)
-            ? $"{(snapshot.OnceAt.HasValue ? snapshot.OnceAt.Value.ToString("yyyy-MM-dd HH:mm") : "时间无效")} 执行一次"
-            : $"每天 {snapshot.DailyTime}";
+        var scheduleText = ScheduleTime.Describe(
+            snapshot.Mode, snapshot.DailyTime, snapshot.OnceAt, snapshot.DaysOfWeek, 0);
 
         string nextRunText;
         if (!snapshot.Enabled) nextRunText = "已停用";
@@ -302,26 +320,26 @@ public sealed class SchedulePanelViewModel : ObservableObject
         };
     }
 
+    /// <summary>
+    /// 按命令与参数找到对应的动作。
+    /// 同一个命令可能对应多个动作（启用规则 / 停用规则），要连参数里的 enabled 一起比对；
+    /// 只按命令找的话，"停用规则"的定时任务会被显示成"启用规则"。
+    /// </summary>
+    private SchedulableAction? FindAction(ScheduledActionSnapshot snapshot)
+    {
+        TryReadArgs(snapshot.ArgsJson, out _, out var toggleEnabled);
+
+        bool SameCommand(SchedulableAction a)
+            => string.Equals(a.Command, snapshot.Command, StringComparison.OrdinalIgnoreCase);
+
+        return Actions.FirstOrDefault(a => SameCommand(a) && (a.ToggleEnabled == null || a.ToggleEnabled == toggleEnabled))
+               ?? Actions.FirstOrDefault(SameCommand);
+    }
+
     /// <summary>把 toggle-rule 参数里的规则 id 换成规则名；找不到时显示 id。</summary>
     private string DescribeRule(string argsJson)
     {
-        string? id = null;
-
-        if (!string.IsNullOrWhiteSpace(argsJson))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(argsJson);
-                if (doc.RootElement.TryGetProperty("id", out var value) && value.ValueKind == JsonValueKind.String)
-                {
-                    id = value.GetString();
-                }
-            }
-            catch (JsonException)
-            {
-                // 参数异常时按 id 找不到处理
-            }
-        }
+        TryReadArgs(argsJson, out var id, out _);
 
         if (string.IsNullOrWhiteSpace(id)) return "未指定规则";
 
@@ -333,5 +351,38 @@ public sealed class SchedulePanelViewModel : ObservableObject
         if (fromConfig != null) return fromConfig.Name;
 
         return id;
+    }
+
+    /// <summary>读出参数里的规则 id 与 enabled；参数缺失或不是合法 JSON 时按"没有"处理。</summary>
+    private static bool TryReadArgs(string? argsJson, out string? id, out bool? enabled)
+    {
+        id = null;
+        enabled = null;
+        if (string.IsNullOrWhiteSpace(argsJson)) return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(argsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+
+            if (doc.RootElement.TryGetProperty("id", out var idValue)
+                && idValue.ValueKind == JsonValueKind.String)
+            {
+                id = idValue.GetString();
+            }
+
+            if (doc.RootElement.TryGetProperty("enabled", out var enabledValue)
+                && enabledValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                enabled = enabledValue.GetBoolean();
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            // 参数异常时按"没有"处理
+            return false;
+        }
     }
 }

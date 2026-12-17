@@ -95,6 +95,118 @@ public sealed class ScheduleServiceTests
     public void TryParseDailyTime_OnlyAcceptsTimeOfDay(string text, bool expected)
         => Assert.Equal(expected, ScheduleService.TryParseDailyTime(text, out _));
 
+    // ---------------- 每周模式 ----------------
+
+    [Fact]
+    public void NextRun_Weekly_PicksSelectedWeekday()
+    {
+        // 2026-12-17 是周四
+        var now = new DateTime(2026, 12, 17, 10, 0, 0);
+
+        // 周五 03:00：明天
+        Assert.Equal(new DateTime(2026, 12, 18, 3, 0, 0),
+            ScheduleTime.NextRun("weekly", "03:00", null, new[] { 5 }, now));
+
+        // 今天周四 23:00：还没过点，就是今天
+        Assert.Equal(new DateTime(2026, 12, 17, 23, 0, 0),
+            ScheduleTime.NextRun("weekly", "23:00", null, new[] { 4 }, now));
+
+        // 今天周四 03:00：已经过点，等下周四
+        Assert.Equal(new DateTime(2026, 12, 24, 3, 0, 0),
+            ScheduleTime.NextRun("weekly", "03:00", null, new[] { 4 }, now));
+
+        // 下周一
+        Assert.Equal(new DateTime(2026, 12, 21, 3, 0, 0),
+            ScheduleTime.NextRun("weekly", "03:00", null, new[] { 1 }, now));
+
+        // 没选星期、时间无效：不执行
+        Assert.Null(ScheduleTime.NextRun("weekly", "03:00", null, Array.Empty<int>(), now));
+        Assert.Null(ScheduleTime.NextRun("weekly", "25:00", null, new[] { 4 }, now));
+    }
+
+    [Fact]
+    public void ComputeDelay_Weekly_UsesDaysOfWeek()
+    {
+        var today = (int)DateTime.Now.DayOfWeek;
+
+        // 00:00 今天一定已经过点：只选今天时要等到下周同一天
+        var def = new ScheduledActionDefinition
+        {
+            Mode = "weekly",
+            DailyTime = "00:00",
+            DaysOfWeek = new List<int> { today }
+        };
+
+        var delay = ScheduleService.ComputeDelay(def, out var next);
+
+        Assert.NotNull(delay);
+        Assert.NotNull(next);
+        Assert.Equal(DateTime.Now.Date.AddDays(7), next!.Value.Date);
+        Assert.Equal(today, (int)next.Value.DayOfWeek);
+
+        // 没选星期：不再执行
+        var empty = new ScheduledActionDefinition { Mode = "weekly", DailyTime = "03:00" };
+        Assert.Null(ScheduleService.ComputeDelay(empty, out var none));
+        Assert.Null(none);
+    }
+
+    [Fact]
+    public void Describe_Weekly_ListsWeekdaysMondayFirst()
+    {
+        Assert.Equal("每周 周一、周三 03:00", ScheduleTime.Describe("weekly", "03:00", null, new[] { 3, 1 }, 0));
+        Assert.Equal("每周 周一、周日 03:00", ScheduleTime.Describe("weekly", "03:00", null, new[] { 0, 1 }, 0));
+        Assert.Equal("每天 03:00", ScheduleTime.Describe("weekly", "03:00", null, new[] { 0, 1, 2, 3, 4, 5, 6 }, 0));
+        Assert.Equal("每周 未选择星期 03:00", ScheduleTime.Describe("weekly", "03:00", null, null, 0));
+    }
+
+    [Fact]
+    public void TryValidateTarget_Weekly_RequiresTimeAndDay()
+    {
+        var action = new ScheduledActionDefinition
+        {
+            Name = "每周清理",
+            ModuleId = "optimization",
+            Command = "clean",
+            Mode = "weekly",
+            DailyTime = "03:00"
+        };
+
+        Assert.False(SchedulerModule.TryValidateTarget(action, out var reason));
+        Assert.Contains("至少选择一个星期", reason);
+
+        action.DaysOfWeek = new List<int> { 1, 3 };
+        Assert.True(SchedulerModule.TryValidateTarget(action, out _));
+
+        action.DailyTime = "25:00";
+        Assert.False(SchedulerModule.TryValidateTarget(action, out var timeReason));
+        Assert.Contains("HH:mm", timeReason);
+    }
+
+    [Fact]
+    public void Reload_Snapshot_CarriesNormalizedDaysOfWeek()
+    {
+        using var service = new ScheduleService(new TestLogSink(), (_, _, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        service.Reload(new[]
+        {
+            new ScheduledActionDefinition
+            {
+                Id = "w1",
+                Name = "每周一、周三清理",
+                ModuleId = "optimization",
+                Command = "clean",
+                Mode = "weekly",
+                DailyTime = "03:00",
+                DaysOfWeek = new List<int> { 3, 1, 9, 1 },
+                Enabled = true
+            }
+        });
+
+        var item = Assert.Single(service.GetSnapshot());
+        Assert.Equal(new[] { 1, 3 }, item.DaysOfWeek);
+        Assert.NotNull(item.NextRun);
+    }
+
     // ---------------- 运行 ----------------
 
     [Fact]
@@ -178,6 +290,43 @@ public sealed class ScheduleServiceTests
         gate.SetResult();
         Assert.True((await first).Success);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Reload_WhilePreviousRunInFlight_StillBlocksSameAction()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+
+        using var service = new ScheduleService(new TestLogSink(), async (_, _, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            await gate.Task.ConfigureAwait(false);
+            return CommandResult.Ok();
+        });
+
+        // 时间取两小时后：测试期间不会被定时触发干扰
+        var def = Daily("reload-race", time: DateTime.Now.AddHours(2).ToString("HH\\:mm"));
+        service.Reload(new[] { def });
+
+        var first = service.RunNowAsync(def, CancellationToken.None);
+        Assert.True(await WaitUntilAsync(() => Volatile.Read(ref calls) == 1));
+
+        // 配置变更会重建全部运行实例；上一次执行还在跑时，同一个动作不能被重复触发
+        service.Reload(new[] { def });
+
+        var second = await service.RunNowAsync(def, CancellationToken.None);
+        Assert.False(second.Success);
+        Assert.Contains("尚未结束", second.Message);
+
+        gate.SetResult();
+        Assert.True((await first).Success);
+        Assert.Equal(1, calls);
+
+        // 上一次结束后可以再次手动执行
+        var third = await service.RunNowAsync(def, CancellationToken.None);
+        Assert.True(third.Success);
+        Assert.Equal(2, calls);
     }
 
     [Fact]
