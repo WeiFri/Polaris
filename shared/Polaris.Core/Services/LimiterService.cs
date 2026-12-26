@@ -23,6 +23,21 @@ public sealed class LimiterRuleStatus
     public string ResolvedIps { get; init; } = string.Empty;
     public string? Error { get; init; }
 
+    // ---- 规则原始字段：界面「编辑」规则时回填表单用，列表展示不依赖它们 ----
+    public string ProcessName { get; init; } = string.Empty;
+    public string Domain { get; init; } = string.Empty;
+    public int? CpuLimitPercent { get; init; }
+    public int? Priority { get; init; }
+    public long? AffinityMask { get; init; }
+    public int? BandwidthKbps { get; init; }
+
+    /// <summary>
+    /// 内容指纹：页面每 5 秒轮询一次，列表只替换指纹变了的行，
+    /// 否则每次都整表清空重建，按钮会闪烁、滚动位置也会跳。
+    /// </summary>
+    public string Signature => string.Join('\u001f',
+        RuleId, Name, TargetType, Target, Detail, Enabled, AttachedProcesses, QosState, ResolvedIps, Error);
+
     /// <summary>启用状态文本（界面展示用）。</summary>
     public string StateText => Enabled ? "已启用" : "已停用";
 
@@ -568,7 +583,13 @@ public sealed class LimiterService : IDisposable
                     ResolvedIps = runtime == null || runtime.ResolvedIps.Count == 0
                         ? string.Empty
                         : string.Join(", ", runtime.ResolvedIps),
-                    Error = runtime?.LastError
+                    Error = runtime?.LastError,
+                    ProcessName = rule.ProcessName,
+                    Domain = rule.Domain,
+                    CpuLimitPercent = rule.CpuLimitPercent,
+                    Priority = rule.Priority,
+                    AffinityMask = rule.AffinityMask,
+                    BandwidthKbps = rule.BandwidthKbps
                 });
             }
 
@@ -583,7 +604,14 @@ public sealed class LimiterService : IDisposable
         if (rule.CpuLimitPercent is > 0) parts.Add($"CPU ≤ {rule.CpuLimitPercent}%");
         if (rule.Priority is >= 0 and <= 2)
             parts.Add($"优先级 {rule.Priority switch { 1 => "低于正常", 2 => "空闲", _ => "正常" }}");
-        if (rule.AffinityMask is > 0) parts.Add($"亲和性 0x{rule.AffinityMask.Value:X}");
+        if (rule.AffinityMask is > 0)
+        {
+            // 掩码超出本机核数时会被裁剪，这里如实写出实际生效的掩码，避免"配置和实际不符"
+            var effective = rule.AffinityMask.Value & NativeProcessLimits.SystemAffinityMask;
+            parts.Add(effective == rule.AffinityMask.Value || effective <= 0
+                ? $"亲和性 0x{rule.AffinityMask.Value:X}"
+                : $"亲和性 0x{rule.AffinityMask.Value:X}（本机只有 {Environment.ProcessorCount} 核，实际按 0x{effective:X} 生效）");
+        }
         if (rule.BandwidthKbps is > 0) parts.Add($"出站 ≤ {rule.BandwidthKbps} Kbps");
 
         return parts.Count == 0 ? "未设置任何限制" : string.Join("｜", parts);

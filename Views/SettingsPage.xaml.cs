@@ -24,18 +24,26 @@ public sealed partial class SettingsPage : Page
 
     private async void Reset_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "恢复默认配置？",
-            Content = "当前所有设置（含定时任务、白名单、自定义清理项）都会被默认值覆盖，建议先导出备份。",
-            PrimaryButtonText = "恢复默认",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "恢复默认配置？",
+                Content = "当前所有设置（含定时任务、白名单、自定义清理项）都会被默认值覆盖，建议先导出备份。",
+                PrimaryButtonText = "恢复默认",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
 
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        }
+        catch (Exception ex)
+        {
+            // 同一个 XamlRoot 同时只能开一个对话框：连点两次时 ShowAsync 会抛异常
+            _viewModel.ReportStatus($"无法打开确认对话框：{ex.Message}");
+            return;
+        }
 
         _viewModel.ResetToDefault();
     }

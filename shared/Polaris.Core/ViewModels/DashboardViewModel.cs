@@ -176,12 +176,18 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         }
 
         // 进度与模块状态
-        _progressSub = AppServices.Events.Subscribe<ProgressReport>(r => AppServices.RunOnUi(() =>
+        _progressSub = AppServices.Events.Subscribe<ProgressReport>(r =>
         {
-            ProgressPercent = r.Percent;
-            StatusMessage = r.Message;
-            IsIndeterminate = false;
-        }));
+            // 只认优化模块的进度：别的模块（AI 修复等）的进度不该改写仪表盘的状态文字
+            if (r.ModuleId != "optimization") return;
+
+            AppServices.RunOnUi(() =>
+            {
+                ProgressPercent = r.Percent;
+                StatusMessage = r.Message;
+                IsIndeterminate = false;
+            });
+        });
 
         _stateSub = AppServices.Events.Subscribe<ModuleStateChangedEvent>(e => AppServices.RunOnUi(() =>
         {
@@ -372,7 +378,17 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 .DispatchAsync("optimization", "optimize", null, _cts.Token)
                 .ConfigureAwait(true);
 
-            StatusMessage = result.Success ? $"优化完成：{result.Message}" : $"优化失败：{result.Message}";
+            // 用户主动取消不算失败：模块会把取消转成一条"操作已取消"的失败回执。
+            // 如果取消请求发出时操作其实已经跑完（回执成功），仍然按完成显示。
+            if (!result.Success && _cts?.IsCancellationRequested == true)
+            {
+                StatusMessage = "已取消优化";
+            }
+            else
+            {
+                StatusMessage = result.Success ? $"优化完成：{result.Message}" : $"优化失败：{result.Message}";
+            }
+
             LastOptimizeText = FormatLastOptimize(AppServices.Config?.Current.Optimization.LastOptimizeTime);
         }
         catch (Exception ex)
@@ -403,7 +419,17 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             .DispatchAsync("optimization", "set-auto-mode", args, CancellationToken.None)
             .ConfigureAwait(true);
 
-        AppServices.RunOnUi(() => StatusMessage = result.Message);
+        AppServices.RunOnUi(() =>
+        {
+            StatusMessage = result.Message;
+
+            // 失败时把开关恢复原状，否则界面显示的和实际生效的不一致
+            if (!result.Success && _autoOptimize != enabled)
+            {
+                _autoOptimize = !enabled;
+                OnPropertyChanged(nameof(AutoOptimize));
+            }
+        });
     }
 
     public void Dispose()

@@ -184,6 +184,9 @@ public sealed class AiViewModel : ObservableObject, IDisposable
     public bool HasActions => Actions.Count > 0;
     public bool HasLogs => Logs.Count > 0;
 
+    /// <summary>已经检测过、但一条结论都没有（界面显示"本次检测没有发现问题"，而不是"还没有检测结果"）。</summary>
+    public bool ShowNoFindingsText => _hasReport && Findings.Count == 0;
+
     /// <summary>是否有勾选的动作（决定「执行所选修复」是否可用）。</summary>
     private bool HasCheckedActions => Actions.Any(a => a.IsChecked);
     public string SelectedCountText => $"已勾选 {Actions.Count(a => a.IsChecked)} / {Actions.Count} 项";
@@ -277,7 +280,10 @@ public sealed class AiViewModel : ObservableObject, IDisposable
             edited.Ai.Enabled = Enabled;
             edited.Ai.BaseUrl = BaseUrl?.Trim() ?? string.Empty;
             edited.Ai.Model = Model?.Trim() ?? string.Empty;
-            edited.Ai.TimeoutSeconds = (int)Math.Clamp(TimeoutSeconds, 5, 300);
+
+            // 越界的输入收回到合法范围并写回界面
+            TimeoutSeconds = Math.Clamp(TimeoutSeconds, 5, 300);
+            edited.Ai.TimeoutSeconds = (int)TimeoutSeconds;
             edited.Ai.FixPolicy = FixPolicy;
             edited.Ai.IncludeProcessNames = IncludeProcessNames;
             edited.Ai.IncludeJunkScan = IncludeJunkScan;
@@ -405,11 +411,18 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasFindings));
         FixDetectedCommand.RaiseCanExecuteChanged();
 
-        ReportSummary = report.AiSummary != null
-            ? $"本地 {report.LocalFindings.Count} 条结论；模型总结：{report.AiSummary}"
-            : $"本地 {report.LocalFindings.Count} 条结论（未调用大模型）";
+        var local = report.LocalFindings.Count;
+
+        ReportSummary = Findings.Count == 0
+            ? (report.AiSummary != null
+                ? $"检测完成，未发现问题。模型总结：{report.AiSummary}"
+                : "检测完成，未发现问题")
+            : (report.AiSummary != null
+                ? $"共 {Findings.Count} 条结论（本地 {local} 条）；模型总结：{report.AiSummary}"
+                : $"共 {Findings.Count} 条结论（本地 {local} 条，未调用大模型）");
 
         HasReport = true;
+        OnPropertyChanged(nameof(ShowNoFindingsText));
     }
 
     private FindingItem ToItem(DiagnosticFinding f, string source)
@@ -513,7 +526,9 @@ public sealed class AiViewModel : ObservableObject, IDisposable
                 }
             }
 
-            StatusMessage = result.Message;
+            StatusMessage = result.Success
+                ? $"{result.Message} 重新检测可确认修复效果"
+                : result.Message;
             AddLog($"修复：{result.Message}");
         }
         catch (OperationCanceledException)
@@ -643,10 +658,14 @@ public sealed class AiViewModel : ObservableObject, IDisposable
         StatusMessage = "正在取消…";
     }
 
+    /// <summary>操作记录最多保留 200 条。</summary>
+    private const int MaxLogEntries = 200;
+
     private void AddLog(string message)
         => AppServices.RunOnUi(() =>
         {
             Logs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {message}");
+            while (Logs.Count > MaxLogEntries) Logs.RemoveAt(Logs.Count - 1);
             OnPropertyChanged(nameof(HasLogs));
         });
 

@@ -46,6 +46,9 @@ public sealed class AboutViewModel : ObservableObject
 
     public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
 
+    /// <summary>界面层（例如打开链接失败时）把原因写到状态栏。</summary>
+    public void ReportStatus(string message) => StatusMessage = message;
+
     public RelayCommand CopyInfoCommand { get; }
     public RelayCommand OpenDirectoryCommand { get; }
 

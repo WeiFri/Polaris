@@ -16,7 +16,13 @@ public sealed class ScheduledTaskItem
 {
     public string Id { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+
+    /// <summary>动作命令名（shutdown 等），仅内部使用；界面显示 <see cref="ActionText"/>。</summary>
     public string Action { get; init; } = string.Empty;
+
+    /// <summary>动作的中文名。</summary>
+    public string ActionText { get; init; } = string.Empty;
+
     public string Mode { get; init; } = string.Empty;
     public string Detail { get; init; } = string.Empty;
     public string NextRunText { get; init; } = string.Empty;
@@ -53,7 +59,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     private DateTimeOffset _quickDate;
     private TimeSpan _quickTime;
     private string _quickAction = "shutdown";
-    private string _quickStatus = "未设定定时关机";
+    private string _quickStatus = "未设定定时任务";
     private bool _hasQuickTask;
     private DateTime? _quickNextRun;
     private string _quickActionName = string.Empty;
@@ -63,6 +69,9 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
 
     /// <summary>是否已有定时任务（界面用它切换空状态提示与列标题）。</summary>
     public bool HasTasks => Tasks.Count > 0;
+
+    /// <summary>是否已有操作记录（界面用它切换空状态提示）。</summary>
+    public bool HasLogs => ActionLogs.Count > 0;
 
     public double CountdownSeconds
     {
@@ -83,7 +92,18 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
 
     public string TaskName { get => _taskName; set => SetProperty(ref _taskName, value); }
-    public string TaskAction { get => _taskAction; set => SetProperty(ref _taskAction, value); }
+
+    public string TaskAction
+    {
+        get => _taskAction;
+        set
+        {
+            if (!SetProperty(ref _taskAction, value)) return;
+
+            // 任务名还是默认的"定时关机/定时重启…"时跟着动作一起改；用户自己填过名字就不动
+            if (IsDefaultTaskName(TaskName)) TaskName = $"定时{DescribeAction(value)}";
+        }
+    }
 
     public string TaskMode
     {
@@ -150,6 +170,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     public RelayCommand SetCountdownCommand { get; }
     public RelayCommand SetQuickShutdownCommand { get; }
     public RelayCommand CancelQuickShutdownCommand { get; }
+    public RelayCommand ClearLogsCommand { get; }
 
     public SystemControlViewModel()
     {
@@ -160,6 +181,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
         RefreshTasksCommand = new RelayCommand(async () => await RefreshTasksAsync());
         SetQuickShutdownCommand = new RelayCommand(async () => await SetQuickShutdownAsync());
         CancelQuickShutdownCommand = new RelayCommand(async () => await CancelQuickShutdownAsync());
+        ClearLogsCommand = new RelayCommand(() => ActionLogs.Clear());
 
         // 倒计时快捷按钮：参数为秒数文本
         SetCountdownCommand = new RelayCommand(parameter =>
@@ -187,10 +209,14 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
 
         // 任务列表增减时同步"有无任务"状态（界面用它切换空状态提示与列标题）
         Tasks.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasTasks));
+        ActionLogs.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasLogs));
 
         InitQuickTimer();
         _ = RefreshTasksAsync();
     }
+
+    /// <summary>界面层（例如确认对话框打不开时）把原因写到状态栏。</summary>
+    public void ReportStatus(string message) => StatusMessage = message;
 
     /// <summary>执行电源动作（UI 层负责二次确认）。</summary>
     public async Task ExecutePowerAsync(string action)
@@ -199,9 +225,14 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
 
         var args = JsonSerializer.SerializeToElement(new
         {
-            timeout = (int)Math.Clamp(CountdownSeconds, 0, 86400),
+            // 倒计时只对关机/重启有效：Windows 只给这两种动作提供系统级倒计时，
+            // 其余动作（注销/睡眠/休眠/锁屏）点击后立即执行。传 0 让模块回执如实写"已执行"。
+            timeout = SupportsCountdown(action) ? (int)Math.Clamp(CountdownSeconds, 0, 86400) : 0,
             force = ForceClose
         });
+
+        // 越界的输入收回到合法范围并写回界面
+        CountdownSeconds = Math.Clamp(CountdownSeconds, 0, 86400);
 
         var result = await AppServices.Modules
             .DispatchAsync("system-control", action, args, CancellationToken.None)
@@ -220,7 +251,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             .ConfigureAwait(true);
 
         StatusMessage = result.Message;
-        AddLog($"取消关机：{result.Message}");
+        AddLog($"取消关机倒计时：{result.Message}");
     }
 
     private async Task RunAsAdminAsync()
@@ -283,6 +314,12 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Modules == null) return;
 
+        if (!HasQuickTask)
+        {
+            QuickStatus = "当前没有已设定的定时任务";
+            return;
+        }
+
         var args = JsonSerializer.SerializeToElement(new { id = QuickTaskId });
         var result = await AppServices.Modules
             .DispatchAsync("system-control", "schedule-remove", args, CancellationToken.None)
@@ -290,6 +327,8 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
 
         AddLog($"取消定时任务：{result.Message}");
         await RefreshTasksAsync().ConfigureAwait(true);
+
+        if (!result.Success) QuickStatus = $"取消失败：{result.Message}";
     }
 
     /// <summary>
@@ -312,7 +351,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
         if (_quickNextRun == null)
         {
             HasQuickTask = false;
-            QuickStatus = "未设定定时关机";
+            QuickStatus = "未设定定时任务";
             return;
         }
 
@@ -350,6 +389,18 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
         _ => action
     };
 
+    /// <summary>动作的中文名（界面确认框、任务列表共用）。</summary>
+    public static string ActionText(string action) => DescribeAction(action);
+
+    /// <summary>
+    /// 该动作是否支持倒计时。只有关机/重启能由系统倒计时并用「取消关机倒计时」撤销，
+    /// 注销/睡眠/休眠/锁屏点击后立即执行。
+    /// </summary>
+    public static bool SupportsCountdown(string action) => action is "shutdown" or "restart";
+
+    private bool IsDefaultTaskName(string? name)
+        => name != null && ActionOptions.Any(o => string.Equals(name.Trim(), $"定时{o.Display}", StringComparison.Ordinal));
+
     // ---------------- 定时任务 ----------------
 
     private async Task AddTaskAsync()
@@ -370,6 +421,13 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
                 StatusMessage = "时间格式无效，请使用 2026-12-31 23:00 形式";
                 return;
             }
+
+            if (parsed <= DateTime.Now)
+            {
+                StatusMessage = "指定时间必须晚于当前时间";
+                return;
+            }
+
             onceAt = parsed;
         }
         else if (IsClockMode && !ScheduleTime.TryParseTimeOfDay(DailyTime, out _))
@@ -388,13 +446,16 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // 越界的输入收回到合法范围并写回界面：否则界面上显示的和实际生效的不一样
+        DelaySeconds = Math.Clamp(DelaySeconds, 1, 604800);
+
         var definition = new ScheduledTaskDefinition
         {
             Id = Guid.NewGuid().ToString("N"),
             Name = TaskName.Trim(),
             Action = TaskAction,
             Mode = TaskMode,
-            DelaySeconds = (int)Math.Clamp(DelaySeconds, 1, 604800),
+            DelaySeconds = (int)DelaySeconds,
             DailyTime = DailyTime,
             DaysOfWeek = days,
             OnceAt = onceAt,
@@ -433,7 +494,11 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
             .DispatchAsync("system-control", "schedule-list", null, CancellationToken.None)
             .ConfigureAwait(true);
 
-        if (!result.Success || result.Data == null) return;
+        if (!result.Success || result.Data == null)
+        {
+            StatusMessage = $"读取定时任务失败：{result.Message}";
+            return;
+        }
 
         try
         {
@@ -453,6 +518,7 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
                         Id = t.Id,
                         Name = t.Name,
                         Action = t.Action,
+                        ActionText = DescribeAction(t.Action),
                         Mode = t.Mode,
                         Detail = Describe(t),
                         NextRunText = t.NextRun?.ToString("yyyy-MM-dd HH:mm:ss") ?? "已结束/未启用"
@@ -473,8 +539,15 @@ public sealed class SystemControlViewModel : ObservableObject, IDisposable
     private static string Describe(TaskInfoDto t)
         => ScheduleTime.Describe(t.Mode, t.DailyTime, t.OnceAt, t.DaysOfWeek, t.DelaySeconds);
 
+    /// <summary>操作记录最多保留 200 条：任务多了以后一直堆下去既占内存也翻不动。</summary>
+    private const int MaxLogEntries = 200;
+
     private void AddLog(string message)
-        => AppServices.RunOnUi(() => ActionLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {message}"));
+        => AppServices.RunOnUi(() =>
+        {
+            ActionLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] {message}");
+            while (ActionLogs.Count > MaxLogEntries) ActionLogs.RemoveAt(ActionLogs.Count - 1);
+        });
 
     public void Dispose()
     {

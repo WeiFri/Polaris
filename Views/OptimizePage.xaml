@@ -116,7 +116,7 @@
                             <Button Content="保存设置"
                                     Style="{StaticResource AccentButtonStyle}"
                                     Command="{Binding SaveSettingsCommand}" />
-                            <TextBlock Text="阈值与开关点「保存设置」后生效，勾选状态一并保存。"
+                            <TextBlock Text="阈值与开关点「保存设置」后生效；「精简视觉效果」「停止后台服务」会在保存时一并应用。"
                                        Style="{StaticResource MutedTextStyle}" FontSize="12" />
                         </StackPanel>
                     </Border>
@@ -129,7 +129,11 @@
 
                         <TextBlock Text="尚未扫描，点击「扫描」查看可清理的垃圾文件。"
                                    Opacity="0.6"
-                                   Visibility="{Binding HasScanResults, Converter={StaticResource BoolToVisibilityInverse}}" />
+                                   Visibility="{Binding ShowScanEmptyText, Converter={StaticResource BoolToVisibility}}" />
+
+                        <TextBlock Text="扫描完成，没有可清理的文件。"
+                                   Opacity="0.6"
+                                   Visibility="{Binding ShowScanCleanText, Converter={StaticResource BoolToVisibility}}" />
 
                         <!-- 列标题：列宽与下方每一行保持一致 -->
                         <Grid Margin="12,0,0,0"
@@ -174,7 +178,7 @@
                     <StackPanel Spacing="8">
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <TextBlock Text="清理日志" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
-                            <Button Content="清空" Command="{Binding ClearLogsCommand}" VerticalAlignment="Center" />
+                            <Button Content="清空日志" Command="{Binding ClearLogsCommand}" VerticalAlignment="Center" />
                         </StackPanel>
 
                         <TextBlock Text="暂无清理记录。"

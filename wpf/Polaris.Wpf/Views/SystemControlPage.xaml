@@ -14,7 +14,7 @@
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel controls:Spacing.Value="12">
                         <TextBlock Text="电源操作" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="关机、重启等操作由 Windows 原生接口执行；设置倒计时后可用「取消关机倒计时」随时撤销。"
+                        <TextBlock Text="关机、重启由 Windows 原生接口执行：设置倒计时后可用「取消关机倒计时」撤销。注销、睡眠、休眠、锁屏没有系统倒计时，点击后立即执行。"
                                    Style="{StaticResource MutedTextStyle}" />
 
                         <StackPanel Orientation="Horizontal" controls:Spacing.Value="16">
@@ -56,11 +56,11 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 指定时间关机（快捷入口） -->
+                <!-- 指定时间执行（快捷入口） -->
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel controls:Spacing.Value="12">
-                        <TextBlock Text="定时关机（指定时间）" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="选好日期和时间点「设定」即可，到点直接执行，不需要先创建定时任务。同一时间只保留一个设定，改时间直接再点一次「设定」。"
+                        <TextBlock Text="指定时间执行（快捷入口）" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="选好日期、时间和动作后点「设定」，到点直接执行，不需要先创建定时任务。同一时间只保留一个设定，改时间直接再点一次「设定」。"
                                    Style="{StaticResource MutedTextStyle}"
                                    TextWrapping="Wrap" />
 
@@ -90,7 +90,7 @@
                             <Button Content="设定"
                                     Style="{StaticResource AccentButtonStyle}"
                                     Command="{Binding SetQuickShutdownCommand}" />
-                            <Button Content="取消定时关机"
+                            <Button Content="取消定时"
                                     Command="{Binding CancelQuickShutdownCommand}"
                                     IsEnabled="{Binding HasQuickTask}" />
                             <TextBlock Text="{Binding QuickStatus}"
@@ -203,7 +203,7 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding Name}" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Action}" Opacity="0.8" />
+                                        <TextBlock Grid.Column="1" Text="{Binding ActionText}" Opacity="0.8" />
                                         <TextBlock Grid.Column="2" Text="{Binding Detail}" Opacity="0.8"
                                                    TextWrapping="Wrap" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="3" Text="{Binding NextRunText}" Opacity="0.8" />
@@ -218,8 +218,17 @@
                 <!-- 操作日志 -->
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel controls:Spacing.Value="8">
-                        <TextBlock Text="操作日志" Style="{StaticResource SectionTitleStyle}" />
-                        <ListBox ItemsSource="{Binding ActionLogs}" MaxHeight="200" />
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <TextBlock Text="操作日志" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+                            <Button Content="清空日志" Command="{Binding ClearLogsCommand}" VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <TextBlock Text="暂无操作记录。"
+                                   Opacity="0.6"
+                                   Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <ListBox ItemsSource="{Binding ActionLogs}" MaxHeight="200"
+                                 Visibility="{Binding HasLogs, Converter={StaticResource BoolToVisibility}}" />
                     </StackPanel>
                 </Border>
 

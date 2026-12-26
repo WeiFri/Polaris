@@ -73,8 +73,24 @@ public static class AppServices
 
             while (true)
             {
-                var mutex = new Mutex(true, mutexName, out var created);
-                if (created)
+                // 不能用"是否新建成功"来判断：命名互斥量已存在但当前没人持有时
+                // （上一个实例正在退出、线程已结束但进程还没完全结束），created 也是 false，
+                // 会被误判成"已有实例"，结果是程序再也起不来。
+                // 改为先建互斥量、再尝试立即获取：拿到就是唯一实例，拿不到才说明别人在跑。
+                var mutex = new Mutex(false, mutexName);
+
+                bool owned;
+                try
+                {
+                    owned = mutex.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    // 持有者线程异常退出：互斥量已归当前线程所有，按拿到处理
+                    owned = true;
+                }
+
+                if (owned)
                 {
                     _instanceMutex = mutex;
                     TryDeleteRestartMarker();

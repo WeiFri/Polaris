@@ -37,10 +37,10 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 新增规则 -->
+                <!-- 新增 / 修改规则 -->
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel Spacing="12">
-                        <TextBlock Text="新增规则" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="{Binding FormTitle}" Style="{StaticResource SectionTitleStyle}" />
 
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <TextBox Header="规则名称（可选）" Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="220" />
@@ -83,11 +83,17 @@
                                        Value="{Binding BandwidthKbps, Mode=TwoWay}"
                                        Minimum="0" Maximum="10000000"
                                        SpinButtonPlacementMode="Inline" Width="320" />
-                            <Button Content="添加规则"
+                            <Button Content="{Binding SubmitText}"
                                     Style="{StaticResource AccentButtonStyle}"
-                                    Command="{Binding AddRuleCommand}"
+                                    Command="{Binding SubmitRuleCommand}"
                                     VerticalAlignment="Bottom" />
+                            <Button Content="取消修改"
+                                    Command="{Binding CancelEditCommand}"
+                                    VerticalAlignment="Bottom"
+                                    Visibility="{Binding IsEditing, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>
+
+                        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Border>
 
@@ -110,6 +116,7 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
                                         <StackPanel Spacing="2">
@@ -125,9 +132,11 @@
                                             <TextBlock Text="{Binding Error}" FontSize="12" Foreground="OrangeRed" TextWrapping="Wrap" />
                                         </StackPanel>
 
-                                        <Button Grid.Column="1" Content="{Binding ToggleText}" Margin="12,0,0,0"
+                                        <Button Grid.Column="1" Content="编辑" Margin="12,0,0,0"
+                                                VerticalAlignment="Center" Click="EditRule_Click" />
+                                        <Button Grid.Column="2" Content="{Binding ToggleText}" Margin="8,0,0,0"
                                                 VerticalAlignment="Center" Click="ToggleRule_Click" />
-                                        <Button Grid.Column="2" Content="删除" Margin="8,0,0,0"
+                                        <Button Grid.Column="3" Content="删除" Margin="8,0,0,0"
                                                 VerticalAlignment="Center" Click="RemoveRule_Click" />
                                     </Grid>
                                 </DataTemplate>

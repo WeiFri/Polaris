@@ -57,6 +57,7 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
     private string _statusMessage = "就绪";
     private string _scanSummary = "尚未扫描";
     private string _searchText = string.Empty;
+    private bool _hasScanned;
 
     // 优化参数（与配置一一对应，保存时写回）
     private bool _autoOptimize;
@@ -136,6 +137,26 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
     public bool HasScanResults => ScanResults.Count > 0;
     public bool HasLogs => OperationLogs.Count > 0;
 
+    /// <summary>是否已经完成过一次扫描（用于区分「还没扫描」与「扫描完没有可清理的文件」）。</summary>
+    public bool HasScanned
+    {
+        get => _hasScanned;
+        private set
+        {
+            if (SetProperty(ref _hasScanned, value))
+            {
+                OnPropertyChanged(nameof(ShowScanEmptyText));
+                OnPropertyChanged(nameof(ShowScanCleanText));
+            }
+        }
+    }
+
+    /// <summary>显示「尚未扫描」提示。</summary>
+    public bool ShowScanEmptyText => !HasScanResults && !_hasScanned;
+
+    /// <summary>显示「扫描完成、没有可清理的文件」提示。</summary>
+    public bool ShowScanCleanText => !HasScanResults && _hasScanned;
+
     public bool AutoOptimize { get => _autoOptimize; set => SetProperty(ref _autoOptimize, value); }
     public double CpuThreshold { get => _cpuThreshold; set => SetProperty(ref _cpuThreshold, value); }
     public double MemoryThreshold { get => _memoryThreshold; set => SetProperty(ref _memoryThreshold, value); }
@@ -160,7 +181,7 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
         ScanCommand = new RelayCommand(async () => await ScanAsync(), () => !IsBusy);
         CleanCommand = new RelayCommand(async () => await CleanAsync(), () => !IsBusy);
         CancelCommand = new RelayCommand(Cancel, () => IsBusy);
-        SaveSettingsCommand = new RelayCommand(SaveSettings);
+        SaveSettingsCommand = new RelayCommand(async () => await SaveSettingsAsync());
         ApplyVisualEffectsCommand = new RelayCommand(async () => await ApplyVisualEffectsAsync());
         ApplyServicesCommand = new RelayCommand(async () => await ApplyServicesAsync());
         SelectAllCommand = new RelayCommand(() => SetAllChecked(true));
@@ -171,12 +192,18 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(HasLogs));
         });
 
-        _progressSub = AppServices.Events.Subscribe<ProgressReport>(r => AppServices.RunOnUi(() =>
+        _progressSub = AppServices.Events.Subscribe<ProgressReport>(r =>
         {
-            ProgressPercent = r.Percent;
-            StatusMessage = r.Message;
-            IsIndeterminate = false;
-        }));
+            // 只认优化模块自己的进度
+            if (r.ModuleId != "optimization") return;
+
+            AppServices.RunOnUi(() =>
+            {
+                ProgressPercent = r.Percent;
+                StatusMessage = r.Message;
+                IsIndeterminate = false;
+            });
+        });
 
         Schedule = new SchedulePanelViewModel("optimization");
 
@@ -256,8 +283,13 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
                 .ConfigureAwait(true);
 
             ScanResults.Clear();
+            OnPropertyChanged(nameof(HasScanResults));
+            OnPropertyChanged(nameof(ShowScanEmptyText));
+            OnPropertyChanged(nameof(ShowScanCleanText));
 
-            if (result.Data is CleanScanResult scan)
+            var cancelled = _cts?.IsCancellationRequested == true;
+
+            if (result.Success && result.Data is CleanScanResult scan)
             {
                 foreach (var item in scan.Items.OrderByDescending(i => i.TotalBytes))
                 {
@@ -270,16 +302,38 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
                     });
                 }
 
-                ScanSummary = $"共 {scan.TotalFiles} 个文件，约 {scan.TotalMb:F1} MB";
+                OnPropertyChanged(nameof(HasScanResults));
+                OnPropertyChanged(nameof(ShowScanEmptyText));
+                OnPropertyChanged(nameof(ShowScanCleanText));
+
+                HasScanned = true;
+                ScanSummary = scan.TotalFiles == 0
+                    ? "扫描完成，没有可清理的文件"
+                    : $"共 {scan.TotalFiles} 个文件，约 {scan.TotalMb:F1} MB";
+
+                StatusMessage = result.Message;
+                AddLog($"扫描完成：{result.Message}");
             }
-
-            OnPropertyChanged(nameof(HasScanResults));
-
-            StatusMessage = result.Message;
-            AddLog($"扫描完成：{result.Message}");
+            else if (cancelled)
+            {
+                // 取消后上一轮的结果已经作废：不能留着旧数据让用户以为扫描成功了
+                HasScanned = false;
+                ScanSummary = "扫描已取消";
+                StatusMessage = "已取消扫描";
+                AddLog("扫描已取消");
+            }
+            else
+            {
+                HasScanned = false;
+                ScanSummary = $"扫描未完成：{result.Message}";
+                StatusMessage = result.Message;
+                AddLog($"扫描失败：{result.Message}");
+            }
         }
         catch (Exception ex)
         {
+            HasScanned = false;
+            ScanSummary = $"扫描未完成：{ex.Message}";
             StatusMessage = $"扫描失败：{ex.Message}";
             AddLog($"扫描失败：{ex.Message}");
         }
@@ -326,8 +380,29 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
                 }
             }
 
-            StatusMessage = result.Message;
-            AddLog($"清理完成：{result.Message}");
+            var cancelled = _cts?.IsCancellationRequested == true;
+
+            if (!result.Success && cancelled)
+            {
+                StatusMessage = "已取消清理";
+                AddLog("清理已取消");
+            }
+            else if (result.Success)
+            {
+                StatusMessage = result.Message;
+                AddLog($"清理完成：{result.Message}");
+
+                // 清理后旧的扫描结果已经过期：留着会让用户以为这些文件还在
+                ScanResults.Clear();
+                HasScanned = false;
+                OnPropertyChanged(nameof(HasScanResults));
+                ScanSummary = "清理完成，重新扫描可查看剩余文件";
+            }
+            else
+            {
+                StatusMessage = result.Message;
+                AddLog($"清理未完成：{result.Message}");
+            }
         }
         catch (Exception ex)
         {
@@ -340,9 +415,19 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void SaveSettings()
+    private async Task SaveSettingsAsync()
     {
         if (AppServices.Config == null) return;
+
+        // 越界的输入先收回到合法范围并写回界面：否则界面上显示的数字和实际生效的不一样
+        CpuThreshold = Math.Clamp(CpuThreshold, 10, 100);
+        MemoryThreshold = Math.Clamp(MemoryThreshold, 10, 100);
+        IdleMinutes = Math.Clamp(IdleMinutes, 1, 1440);
+        IdleWorkingSetMb = Math.Clamp(IdleWorkingSetMb, 0, 10240);
+
+        var saved = AppServices.Config.Current.Optimization;
+        var visualChanged = VisualEffectsReduced != saved.VisualEffectsReduced;
+        var servicesChanged = ServicesOptimization != saved.ServicesOptimizationEnabled;
 
         var edited = AppServices.Config.CloneCurrent();
 
@@ -355,26 +440,63 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
 
         var opt = edited.Optimization;
         opt.AutoOptimizeEnabled = AutoOptimize;
-        opt.CpuThresholdPercent = (int)Math.Clamp(CpuThreshold, 10, 100);
-        opt.MemoryThresholdPercent = (int)Math.Clamp(MemoryThreshold, 10, 100);
-        opt.IdleProcessMinutes = (int)Math.Clamp(IdleMinutes, 1, 1440);
-        opt.IdleProcessMinWorkingSetMb = (int)Math.Clamp(IdleWorkingSetMb, 0, 10240);
+        opt.CpuThresholdPercent = (int)CpuThreshold;
+        opt.MemoryThresholdPercent = (int)MemoryThreshold;
+        opt.IdleProcessMinutes = (int)IdleMinutes;
+        opt.IdleProcessMinWorkingSetMb = (int)IdleWorkingSetMb;
         opt.KillNotResponding = KillNotResponding;
         opt.VisualEffectsReduced = VisualEffectsReduced;
         opt.ServicesOptimizationEnabled = ServicesOptimization;
 
-        AppServices.Config.Replace(edited, "优化与清理设置已保存");
-        StatusMessage = "设置已保存并立即生效";
+        try
+        {
+            AppServices.Config.Replace(edited, "优化与清理设置已保存");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"保存失败：{ex.Message}";
+            AddLog($"保存失败：{ex.Message}");
+            return;
+        }
+
+        var notes = new List<string> { "设置已保存" };
+
+        // 「精简视觉效果」「停止后台服务」这两个开关，点了保存就该生效：
+        // 以前保存后还要再点一次「立即应用」，而提示文字写的却是"保存后生效"。
+        // 「立即应用」按钮保留，用于不改开关直接重新套用。
+        if (visualChanged && AppServices.Modules != null)
+        {
+            var result = await DispatchTweakAsync("set-visual-effects", new { reduce = VisualEffectsReduced })
+                .ConfigureAwait(true);
+
+            AddLog($"视觉效果：{result.Message}");
+            if (!result.Success) notes.Add($"视觉效果未生效：{result.Message}");
+        }
+
+        if (servicesChanged && AppServices.Modules != null)
+        {
+            var result = await DispatchTweakAsync("set-services-optimization", new { enable = ServicesOptimization })
+                .ConfigureAwait(true);
+
+            AddLog($"后台服务：{result.Message}");
+            if (!result.Success) notes.Add($"后台服务未生效：{result.Message}");
+        }
+
+        StatusMessage = notes.Count == 1 ? "设置已保存并立即生效" : string.Join("；", notes);
         AddLog("设置已保存");
+    }
+
+    private Task<CommandResult> DispatchTweakAsync(string command, object args)
+    {
+        var element = JsonSerializer.SerializeToElement(args);
+        return AppServices.Modules!.DispatchAsync("optimization", command, element, CancellationToken.None);
     }
 
     private async Task ApplyVisualEffectsAsync()
     {
         if (AppServices.Modules == null) return;
 
-        var args = JsonSerializer.SerializeToElement(new { reduce = VisualEffectsReduced });
-        var result = await AppServices.Modules
-            .DispatchAsync("optimization", "set-visual-effects", args, CancellationToken.None)
+        var result = await DispatchTweakAsync("set-visual-effects", new { reduce = VisualEffectsReduced })
             .ConfigureAwait(true);
 
         StatusMessage = result.Message;
@@ -385,9 +507,7 @@ public sealed class OptimizeViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Modules == null) return;
 
-        var args = JsonSerializer.SerializeToElement(new { enable = ServicesOptimization });
-        var result = await AppServices.Modules
-            .DispatchAsync("optimization", "set-services-optimization", args, CancellationToken.None)
+        var result = await DispatchTweakAsync("set-services-optimization", new { enable = ServicesOptimization })
             .ConfigureAwait(true);
 
         StatusMessage = result.Message;

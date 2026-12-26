@@ -40,6 +40,14 @@ public sealed partial class LimiterPage : UserControl
         Unloaded += (_, _) => _refreshTimer.Stop();
     }
 
+    private void EditRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element && element.DataContext is LimiterRuleStatus status)
+        {
+            _viewModel.BeginEdit(status);
+        }
+    }
+
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement element && element.DataContext is LimiterRuleStatus status)
@@ -52,10 +60,9 @@ public sealed partial class LimiterPage : UserControl
     {
         if (sender is not FrameworkElement element || element.DataContext is not LimiterRuleStatus status) return;
 
-        var confirmed = ConfirmDialog.Show(
-            Window.GetWindow(this),
+        var confirmed = Confirm(
             "删除规则？",
-            $"将删除规则「{status.Name}」并立即解除它对进程的限制。",
+            $"将删除规则「{status.Name}」并立即解除它对进程的限制。引用它的定时任务会失效，请到「定时任务」里删除或重新设置。",
             "删除");
 
         if (!confirmed) return;
@@ -65,8 +72,7 @@ public sealed partial class LimiterPage : UserControl
 
     private async void RemoveAllQos_Click(object sender, RoutedEventArgs e)
     {
-        var confirmed = ConfirmDialog.Show(
-            Window.GetWindow(this),
+        var confirmed = Confirm(
             "移除全部 QoS 策略？",
             "将删除本程序创建的所有限速策略（含旧版本遗留的策略，需要管理员权限），其他程序的 QoS 策略不受影响。",
             "移除");
@@ -78,8 +84,7 @@ public sealed partial class LimiterPage : UserControl
 
     private async void ReleaseAll_Click(object sender, RoutedEventArgs e)
     {
-        var confirmed = ConfirmDialog.Show(
-            Window.GetWindow(this),
+        var confirmed = Confirm(
             "解除全部限制？",
             "将清零所有 CPU 速率限制、恢复进程原始优先级与亲和性，并移除本程序创建的全部 QoS 策略（含旧版本遗留的策略，需要管理员权限）。规则本身会保留。",
             "解除");
@@ -87,5 +92,19 @@ public sealed partial class LimiterPage : UserControl
         if (!confirmed) return;
 
         await _viewModel.ReleaseAllAsync();
+    }
+
+    /// <summary>弹出二次确认框；对话框打不开（例如主窗口正在关闭）时返回 false，不执行任何操作。</summary>
+    private bool Confirm(string title, string message, string okText)
+    {
+        try
+        {
+            return ConfirmDialog.Show(Window.GetWindow(this), title, message, okText);
+        }
+        catch (Exception ex)
+        {
+            _viewModel.ReportStatus($"无法打开确认对话框：{ex.Message}");
+            return false;
+        }
     }
 }

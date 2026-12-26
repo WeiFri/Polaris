@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using SmartPCManager.ViewModels;
@@ -24,11 +25,22 @@ public sealed partial class SettingsPage : UserControl
 
     private void Reset_Click(object sender, RoutedEventArgs e)
     {
-        var confirmed = ConfirmDialog.Show(
-            Window.GetWindow(this),
-            "恢复默认配置？",
-            "当前所有设置（含定时任务、白名单、自定义清理项）都会被默认值覆盖，建议先导出备份。",
-            "恢复默认");
+        bool confirmed;
+
+        try
+        {
+            confirmed = ConfirmDialog.Show(
+                Window.GetWindow(this),
+                "恢复默认配置？",
+                "当前所有设置（含定时任务、白名单、自定义清理项）都会被默认值覆盖，建议先导出备份。",
+                "恢复默认");
+        }
+        catch (Exception ex)
+        {
+            // 对话框打不开（例如主窗口正在关闭）时不执行任何操作
+            _viewModel.ReportStatus($"无法打开确认对话框：{ex.Message}");
+            return;
+        }
 
         if (!confirmed) return;
 

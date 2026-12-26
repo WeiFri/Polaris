@@ -25,6 +25,9 @@ public sealed class LimiterModule : ModuleBase
     private CancellationTokenSource? _loopCts;
     private Task? _loop;
 
+    /// <summary>上一次已同步的"资源限制"配置指纹（用于跳过与本模块无关的配置变更）。</summary>
+    private string? _appliedFingerprint;
+
     public override string Id => "limiter";
     public override string Name => "资源限制";
     public override string Description => "限制指定程序或网站的 CPU、优先级、亲和性与出站带宽";
@@ -34,6 +37,7 @@ public sealed class LimiterModule : ModuleBase
     {
         ModuleCommand.Create("list-rules", "列出全部限制规则及运行状态"),
         ModuleCommand.Create("add-rule", "新增一条限制规则"),
+        ModuleCommand.Create("update-rule", "修改一条已有限制规则（规则 ID 不变）"),
         ModuleCommand.Create("remove-rule", "删除一条限制规则"),
         ModuleCommand.Create("toggle-rule", "启用/停用一条限制规则"),
         ModuleCommand.Create("apply-now", "立即把规则套用到当前进程"),
@@ -79,6 +83,13 @@ public sealed class LimiterModule : ModuleBase
 
     protected override Task OnReloadConfigAsync(AppConfig config, CancellationToken ct)
     {
+        // 只有"资源限制"这一段真的变了才立即同步。
+        // 任何配置改动（换主题、改清理阈值、记一次优化时间……）都会走到这里，
+        // 每次都强制同步会让失败的规则反复重试 PowerShell，白白拖慢界面。
+        var fingerprint = JsonSerializer.Serialize(config.Limiter, ConfigManager.Options);
+        if (fingerprint == _appliedFingerprint) return Task.CompletedTask;
+        _appliedFingerprint = fingerprint;
+
         // 规则或开关变化后立即同步一次，不必等下一个扫描周期。
         // 放到后台线程：QoS 同步要调用 PowerShell，不能卡住触发配置变更的调用方（可能是 UI 线程）。
         return Task.Run(() =>
@@ -158,6 +169,7 @@ public sealed class LimiterModule : ModuleBase
         {
             "list-rules" => await RunAsync(() => CommandResult.Ok("OK", service.GetStatuses(Context.Config)), ct).ConfigureAwait(false),
             "add-rule" => await RunAsync(() => AddRule(args), ct).ConfigureAwait(false),
+            "update-rule" => await RunAsync(() => UpdateRule(args), ct).ConfigureAwait(false),
             "remove-rule" => await RunAsync(() => RemoveRule(args), ct).ConfigureAwait(false),
             "toggle-rule" => await RunAsync(() => ToggleRule(args), ct).ConfigureAwait(false),
             "apply-now" => await RunAsync(() =>
@@ -227,31 +239,121 @@ public sealed class LimiterModule : ModuleBase
 
     private CommandResult AddRule(JsonElement? args)
     {
-        if (args is not { ValueKind: JsonValueKind.Object })
-            return CommandResult.Fail("需要规则对象");
+        if (!TryReadRule(args, requireId: false, out var rule, out var error, out var affinityTrimmed))
+            return CommandResult.Fail(error!);
 
-        LimitRuleDefinition? rule;
+        var edited = Context.ConfigManager.CloneCurrent();
+
+        if (edited.Limiter.Rules.Any(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase)))
+            return CommandResult.Fail("已存在同 ID 的规则，请改用「修改规则」");
+
+        var duplicate = edited.Limiter.Rules.FirstOrDefault(r => IsSameTarget(r, rule));
+        if (duplicate != null) return CommandResult.Fail(DuplicateMessage(rule, duplicate));
+
+        edited.Limiter.Rules.Add(rule);
+        Context.ConfigManager.Replace(edited, "新增资源限制规则");
+
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
+
+        // 规则已保存，但带宽限制可能没真正生效（QoS 没开 / 没有管理员权限 / 系统拒绝写入策略）
+        var qosNote = DescribeQosOutcome(Context.Config, rule);
+        return CommandResult.Ok(
+            $"已添加规则：{rule.Name}{BuildNote(qosNote, affinityTrimmed)}",
+            rule);
+    }
+
+    /// <summary>
+    /// 修改一条已存在的规则：规则 ID 保持不变，所以引用它的定时任务（到点启用/停用）不会失效。
+    /// 启用状态仍由「启用/停用」按钮管理，这里不改。
+    /// </summary>
+    private CommandResult UpdateRule(JsonElement? args)
+    {
+        if (!TryReadRule(args, requireId: true, out var rule, out var error, out var affinityTrimmed))
+            return CommandResult.Fail(error!);
+
+        var edited = Context.ConfigManager.CloneCurrent();
+        var index = edited.Limiter.Rules.FindIndex(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
+
+        if (index < 0) return CommandResult.Fail("未找到要修改的规则（可能已被删除）");
+
+        var duplicate = edited.Limiter.Rules
+            .FirstOrDefault(r => !string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase) && IsSameTarget(r, rule));
+        if (duplicate != null) return CommandResult.Fail(DuplicateMessage(rule, duplicate));
+
+        rule.Enabled = edited.Limiter.Rules[index].Enabled;
+        edited.Limiter.Rules[index] = rule;
+        Context.ConfigManager.Replace(edited, "修改资源限制规则");
+
+        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
+
+        var qosNote = DescribeQosOutcome(Context.Config, rule);
+        return CommandResult.Ok(
+            $"已保存规则：{rule.Name}{BuildNote(qosNote, affinityTrimmed)}",
+            rule);
+    }
+
+    /// <summary>解析并校验规则对象；失败时返回原因。</summary>
+    private static bool TryReadRule(
+        JsonElement? args,
+        bool requireId,
+        out LimitRuleDefinition rule,
+        out string? error,
+        out bool affinityTrimmed)
+    {
+        rule = null!;
+        error = null;
+        affinityTrimmed = false;
+
+        if (args is not { ValueKind: JsonValueKind.Object })
+        {
+            error = "需要规则对象";
+            return false;
+        }
+
         try
         {
-            rule = JsonSerializer.Deserialize<LimitRuleDefinition>(args.Value.GetRawText(), ConfigManager.Options);
+            var parsed = JsonSerializer.Deserialize<LimitRuleDefinition>(args.Value.GetRawText(), ConfigManager.Options);
+            if (parsed == null)
+            {
+                error = "规则为空";
+                return false;
+            }
+
+            rule = parsed;
         }
         catch (Exception ex)
         {
-            return CommandResult.Fail($"规则解析失败：{ex.Message}");
+            error = $"规则解析失败：{ex.Message}";
+            return false;
         }
 
-        if (rule == null) return CommandResult.Fail("规则为空");
+        if (string.IsNullOrWhiteSpace(rule.Id))
+        {
+            if (requireId)
+            {
+                error = "需要规则 ID";
+                return false;
+            }
 
-        if (string.IsNullOrWhiteSpace(rule.Id)) rule.Id = Guid.NewGuid().ToString("N");
+            rule.Id = Guid.NewGuid().ToString("N");
+        }
 
         if (rule.TargetType == "website")
         {
             rule.Domain = rule.Domain?.Trim() ?? string.Empty;
             rule.ProcessName = string.Empty;
 
-            if (rule.Domain.Length == 0) return CommandResult.Fail("网站规则需要填写域名");
+            if (rule.Domain.Length == 0)
+            {
+                error = "网站规则需要填写域名";
+                return false;
+            }
+
             if (rule.CpuLimitPercent is > 0 || rule.Priority is >= 0 || rule.AffinityMask is > 0)
-                return CommandResult.Fail("网站规则只能限制带宽，CPU/优先级/亲和性请用进程规则");
+            {
+                error = "网站规则只能限制带宽，CPU/优先级/亲和性请用进程规则";
+                return false;
+            }
         }
         else
         {
@@ -259,7 +361,11 @@ public sealed class LimiterModule : ModuleBase
             rule.ProcessName = rule.ProcessName?.Trim() ?? string.Empty;
             rule.Domain = string.Empty;
 
-            if (rule.ProcessName.Length == 0) return CommandResult.Fail("进程规则需要填写进程名");
+            if (rule.ProcessName.Length == 0)
+            {
+                error = "进程规则需要填写进程名";
+                return false;
+            }
         }
 
         if (rule.CpuLimitPercent is <= 0) rule.CpuLimitPercent = null;
@@ -270,27 +376,54 @@ public sealed class LimiterModule : ModuleBase
         if (rule.CpuLimitPercent == null && rule.BandwidthKbps == null
             && rule.Priority == null && rule.AffinityMask == null)
         {
-            return CommandResult.Fail("至少需要设置一项限制");
+            error = "至少需要设置一项限制";
+            return false;
+        }
+
+        if (rule.AffinityMask is > 0)
+        {
+            // 掩码里出现本机没有的核时，系统会拒绝套用。这里裁剪到本机可用范围，
+            // 裁剪后一位都不剩才报错（旧配置、导入的配置、云端下发的规则都可能带这种掩码）。
+            var usable = rule.AffinityMask.Value & NativeProcessLimits.SystemAffinityMask;
+
+            if (usable <= 0)
+            {
+                error = $"亲和性掩码 0x{rule.AffinityMask.Value:X} 超出了本机处理器数量（{Environment.ProcessorCount} 核），请重新选择";
+                return false;
+            }
+
+            if (usable != rule.AffinityMask.Value)
+            {
+                rule.AffinityMask = usable;
+                affinityTrimmed = true;
+            }
         }
 
         if (string.IsNullOrWhiteSpace(rule.Name))
             rule.Name = rule.TargetType == "website" ? rule.Domain : rule.ProcessName;
 
-        var edited = Context.ConfigManager.CloneCurrent();
+        return true;
+    }
 
-        if (edited.Limiter.Rules.Any(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase)))
-            return CommandResult.Fail("已存在同 ID 的规则");
+    /// <summary>两条规则是否针对同一个对象（同类型且进程名/域名相同）。</summary>
+    private static bool IsSameTarget(LimitRuleDefinition a, LimitRuleDefinition b)
+        => string.Equals(a.TargetType, b.TargetType, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(TargetOf(a), TargetOf(b), StringComparison.OrdinalIgnoreCase);
 
-        edited.Limiter.Rules.Add(rule);
-        Context.ConfigManager.Replace(edited, "新增资源限制规则");
+    private static string TargetOf(LimitRuleDefinition rule)
+        => rule.TargetType == "website" ? rule.Domain : rule.ProcessName;
 
-        _service!.ApplyAll(Context.Config, CancellationToken.None, force: true);
+    private static string DuplicateMessage(LimitRuleDefinition rule, LimitRuleDefinition duplicate)
+        => $"已存在针对「{TargetOf(rule)}」的规则（{duplicate.Name}），请直接修改那条规则，或先删除它";
 
-        // 规则已保存，但带宽限制可能没真正生效（QoS 没开 / 没有管理员权限 / 系统拒绝写入策略）
-        var qosNote = DescribeQosOutcome(Context.Config, rule);
-        return CommandResult.Ok(
-            qosNote == null ? $"已添加规则：{rule.Name}" : $"已添加规则：{rule.Name}（{qosNote}）",
-            rule);
+    private static string BuildNote(string? qosNote, bool affinityTrimmed)
+    {
+        var parts = new List<string>();
+
+        if (qosNote != null) parts.Add(qosNote);
+        if (affinityTrimmed) parts.Add($"亲和性掩码已按本机 {Environment.ProcessorCount} 核裁剪");
+
+        return parts.Count == 0 ? string.Empty : $"（{string.Join("；", parts)}）";
     }
 
     private CommandResult RemoveRule(JsonElement? args)

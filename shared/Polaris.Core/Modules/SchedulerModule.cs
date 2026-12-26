@@ -37,6 +37,9 @@ public sealed class SchedulerModule : ModuleBase
 
     private ScheduleService? _service;
 
+    /// <summary>上一次已装载的定时动作指纹（用于跳过与定时任务无关的配置变更）。</summary>
+    private string? _appliedFingerprint;
+
     public override string Id => "scheduler";
     public override string Name => "定时任务";
     public override string Description => "到点自动执行资源限制与 AI 优化的预设动作";
@@ -87,7 +90,13 @@ public sealed class SchedulerModule : ModuleBase
 
     protected override Task OnReloadConfigAsync(AppConfig config, CancellationToken ct)
     {
-        if (State == ModuleState.Running) ReloadService(config);
+        if (State != ModuleState.Running) return Task.CompletedTask;
+
+        // 只有"定时动作"这一段真的变了才重建。任何配置改动（换主题、改清理阈值……）都会走到这里，
+        // 每次都停掉再重建全部定时器没有意义，还会多刷一行日志。
+        if (Fingerprint(config) == _appliedFingerprint) return Task.CompletedTask;
+
+        ReloadService(config);
         return Task.CompletedTask;
     }
 
@@ -278,12 +287,16 @@ public sealed class SchedulerModule : ModuleBase
         }
     }
 
+    private static string Fingerprint(AppConfig config)
+        => JsonSerializer.Serialize(config.ScheduledActions, ConfigManager.Options);
+
     private void ReloadService(AppConfig config)
     {
         if (_service == null) return;
 
-        var valid = new List<ScheduledActionDefinition>();
-        foreach (var action in config.ScheduledActions)
+        _appliedFingerprint = Fingerprint(config);
+
+        var valid = new List<ScheduledActionDefinition>();        foreach (var action in config.ScheduledActions)
         {
             if (TryValidateTarget(action, out var reason))
             {

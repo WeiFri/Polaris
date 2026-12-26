@@ -25,6 +25,9 @@ public sealed class OptimizationModule : ModuleBase
     private CleanerService? _cleaner;
     private EventHandler<ResourceSnapshot>? _snapshotHandler;
 
+    /// <summary>自动优化评估是否正在进行（0=空闲，1=进行中）。</summary>
+    private int _evaluating;
+
     public override string Id => "optimization";
     public override string Name => "AI 智能优化与清理";
     public override string Description => "资源监控、规则化智能决策、内存释放、进程优化、垃圾清理与性能优化";
@@ -47,7 +50,21 @@ public sealed class OptimizationModule : ModuleBase
     protected override Task OnInitializeAsync(CancellationToken ct)
     {
         _cleaner = new CleanerService(Context.Log);
-        _snapshotHandler = (_, snapshot) => _ = Task.Run(() => EvaluateRulesAsync(snapshot));
+        _snapshotHandler = (_, snapshot) =>
+        {
+            // 自动优化没开时直接返回：快照每秒都有，不必每次都排一个后台任务
+            if (!Context.Config.Optimization.AutoOptimizeEnabled) return;
+
+            // 上一次评估还没跑完就跳过这一次：否则同一条规则会被反复触发，
+            // 每次都撞上"已有优化操作正在进行"，日志里全是无意义的失败记录
+            if (Interlocked.CompareExchange(ref _evaluating, 1, 0) != 0) return;
+
+            _ = Task.Run(async () =>
+            {
+                try { await EvaluateRulesAsync(snapshot).ConfigureAwait(false); }
+                finally { Interlocked.Exchange(ref _evaluating, 0); }
+            });
+        };
         Context.Monitor.SnapshotAvailable += _snapshotHandler;
         Context.Log.Info(Id, $"已加载 {_rules.Rules.Count} 条优化规则");
         return Task.CompletedTask;
@@ -117,10 +134,11 @@ public sealed class OptimizationModule : ModuleBase
 
         if (summary.Length == 0) summary.Append("未选择任何优化子项");
 
-        // 记录最近一次优化时间，供仪表盘"系统状态概览"展示
-        var edited = Context.ConfigManager.CloneCurrent();
-        edited.Optimization.LastOptimizeTime = DateTime.Now;
-        Context.ConfigManager.Replace(edited, "记录最近优化时间");
+        // 记录最近一次优化时间，供仪表盘"系统状态概览"展示。
+        // 只改一个时间戳，所以原地写入后直接落盘：走 Replace 会广播"配置变更"，
+        // 让所有模块重载配置（定时任务重建、限速规则强制同步），代价远大于这次写入。
+        Context.Config.Optimization.LastOptimizeTime = DateTime.Now;
+        Context.ConfigManager.Save();
 
         return CommandResult.Ok(summary.ToString().TrimEnd('；'), data);
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -44,6 +45,21 @@ public sealed partial class AboutPage : UserControl
         catch
         {
             // 忽略：图标缺失只影响观感
+        }
+    }
+
+    /// <summary>用系统默认浏览器打开按钮 Tag 里的网址。</summary>
+    private void OpenUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string url } || string.IsNullOrWhiteSpace(url)) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _viewModel.ReportStatus($"打开链接失败：{ex.Message}");
         }
     }
 }

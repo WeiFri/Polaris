@@ -147,18 +147,29 @@ public sealed class SettingsViewModel : ObservableObject
         RefreshSizes();
     }
 
+    /// <summary>界面层（例如确认对话框打不开时）把原因写到状态栏。</summary>
+    public void ReportStatus(string message) => StatusMessage = message;
+
     public void Save()
     {
         if (AppServices.Config == null) return;
 
-        var edited = AppServices.Config.CloneCurrent();
-        edited.General.Theme = Theme;
-        edited.General.WriteLogToFile = WriteLogToFile;
-        edited.General.StartMonitorOnLaunch = StartMonitor;
-        edited.General.ShowConfirmForDangerous = ShowConfirm;
+        try
+        {
+            var edited = AppServices.Config.CloneCurrent();
+            edited.General.Theme = Theme;
+            edited.General.WriteLogToFile = WriteLogToFile;
+            edited.General.StartMonitorOnLaunch = StartMonitor;
+            edited.General.ShowConfirmForDangerous = ShowConfirm;
 
-        AppServices.Config.Replace(edited, "通用设置已保存");
-        StatusMessage = "设置已保存";
+            AppServices.Config.Replace(edited, "通用设置已保存");
+            StatusMessage = "设置已保存";
+        }
+        catch (Exception ex)
+        {
+            // 写配置失败（磁盘满、文件被占用等）不能直接抛出去：按钮事件里抛异常等于让程序崩掉
+            StatusMessage = $"保存失败：{ex.Message}";
+        }
     }
 
     public async Task ImportAsync()
@@ -210,8 +221,15 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (AppServices.Config == null) return;
 
-        AppServices.Config.ResetToDefault();
-        Reload();
-        StatusMessage = "已恢复默认配置";
+        try
+        {
+            AppServices.Config.ResetToDefault();
+            Reload();
+            StatusMessage = "已恢复默认配置";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"恢复默认失败：{ex.Message}";
+        }
     }
 }

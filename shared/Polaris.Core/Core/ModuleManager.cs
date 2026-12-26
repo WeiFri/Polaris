@@ -326,6 +326,19 @@ public sealed class ModuleManager : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 只读查询命令：界面会高频轮询（例如资源限制页每 5 秒读一次规则状态），
+    /// 成功时不写日志，只在失败时记一条警告。
+    /// 否则每条查询两行日志，一天下来一万多行，会把仪表盘「最近日志」和日志文件里真正有用的记录挤掉。
+    /// </summary>
+    private static readonly HashSet<string> QuietCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "list-rules", "list", "list-actions", "schedule-list", "status"
+    };
+
+    /// <summary>该命令是否为只读查询（成功时不记日志）。</summary>
+    public static bool IsQuietCommand(string command) => QuietCommands.Contains(command);
+
     /// <summary>统一命令入口：UI 与云端都走这里。</summary>
     public async Task<CommandResult> DispatchAsync(string moduleId, string command, JsonElement? args, CancellationToken ct)
     {
@@ -335,12 +348,22 @@ public sealed class ModuleManager : IAsyncDisposable
         if (module.State is ModuleState.NotInitialized or ModuleState.Faulted)
             return CommandResult.Fail($"模块 {moduleId} 当前状态为 {module.State}，不可执行命令");
 
-        _log.Info("ModuleManager", $"执行命令 {moduleId}/{command}");
+        var quiet = IsQuietCommand(command);
+        if (!quiet) _log.Info("ModuleManager", $"执行命令 {moduleId}/{command}");
 
         try
         {
             var result = await module.ExecuteAsync(command, args, ct).ConfigureAwait(false);
-            _log.Info("ModuleManager", $"命令 {moduleId}/{command} 结果：{(result.Success ? "成功" : "失败")} {result.Message}");
+
+            if (!quiet)
+            {
+                _log.Info("ModuleManager", $"命令 {moduleId}/{command} 结果：{(result.Success ? "成功" : "失败")} {result.Message}");
+            }
+            else if (!result.Success)
+            {
+                _log.Warn("ModuleManager", $"命令 {moduleId}/{command} 失败：{result.Message}");
+            }
+
             return result;
         }
         catch (OperationCanceledException)

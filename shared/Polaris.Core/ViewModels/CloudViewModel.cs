@@ -15,7 +15,10 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
     private readonly IDisposable _stateSub;
     private readonly IDisposable _logSub;
 
+    private CloudConnectionState _state = CloudConnectionState.Disconnected;
     private string _stateText = "未连接";
+    private bool _enabled;
+    private bool _isBusy;
     private string _serverUrl = string.Empty;
     private string _mode = "websocket";
     private string _apiKeyInput = string.Empty;
@@ -23,7 +26,6 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
     private bool _hasStoredKey;
     private string _deviceId = string.Empty;
     private string _statusMessage = "就绪";
-    private bool _isConnected;
 
     private bool _allowRemoteOptimize = true;
     private bool _allowRemoteShutdown;
@@ -44,7 +46,49 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
     };
 
     public string StateText { get => _stateText; private set => SetProperty(ref _stateText, value); }
-    public bool IsConnected { get => _isConnected; private set => SetProperty(ref _isConnected, value); }
+
+    /// <summary>连接状态。界面上的状态圆点按它着色（界面按枚举判断，不去比中文文字）。</summary>
+    public CloudConnectionState State
+    {
+        get => _state;
+        private set
+        {
+            if (!SetProperty(ref _state, value)) return;
+            OnPropertyChanged(nameof(IsConnected));
+            RefreshCommandStates();
+        }
+    }
+
+    /// <summary>
+    /// 是否启用云端连接。开启：启动时自动连接；关闭：断开并且以后不再自动连接。
+    /// 保存后生效；「连接」「断开」按钮会同步切换它。
+    /// </summary>
+    public bool Enabled { get => _enabled; set => SetProperty(ref _enabled, value); }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (!SetProperty(ref _isBusy, value)) return;
+            RefreshCommandStates();
+        }
+    }
+
+    public bool IsConnected => _state == CloudConnectionState.Connected;
+
+    /// <summary>未连接或连接失败时可以点「连接」。</summary>
+    public bool CanConnect => !_isBusy && _state is CloudConnectionState.Disconnected or CloudConnectionState.Faulted;
+
+    /// <summary>正在连接、已连接或重连中时可以点「断开」。</summary>
+    public bool CanDisconnect => !_isBusy
+                                 && _state is CloudConnectionState.Connecting
+                                     or CloudConnectionState.Connected
+                                     or CloudConnectionState.Reconnecting;
+
+    /// <summary>只有已连接时才能上报状态。</summary>
+    public bool CanSendStatus => !_isBusy && _state == CloudConnectionState.Connected;
+
     public string ServerUrl { get => _serverUrl; set => SetProperty(ref _serverUrl, value); }
     public string Mode { get => _mode; set => SetProperty(ref _mode, value); }
 
@@ -75,17 +119,18 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
 
     public CloudViewModel()
     {
-        ConnectCommand = new RelayCommand(async () => await ConnectAsync());
-        DisconnectCommand = new RelayCommand(async () => await DisconnectAsync());
-        SaveCommand = new RelayCommand(Save);
+        ConnectCommand = new RelayCommand(async () => await ConnectAsync(), () => CanConnect);
+        DisconnectCommand = new RelayCommand(async () => await DisconnectAsync(), () => CanDisconnect);
+        SaveCommand = new RelayCommand(() => Save());
         ClearKeyCommand = new RelayCommand(ClearKey);
-        SendStatusCommand = new RelayCommand(async () => await SendStatusAsync());
+        SendStatusCommand = new RelayCommand(async () => await SendStatusAsync(), () => CanSendStatus);
 
         var config = AppServices.Config?.Current;
         if (config != null)
         {
             ServerUrl = config.Cloud.ServerUrl;
             Mode = config.Cloud.Mode;
+            Enabled = config.Cloud.Enabled;
             DeviceId = DeviceIdentity.GetDeviceId(AppServices.Config);
 
             AllowRemoteOptimize = config.Cloud.AllowRemoteOptimize;
@@ -97,11 +142,7 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
 
         RefreshMaskedKey();
 
-        _stateSub = AppServices.Events.Subscribe<CloudStateChangedEvent>(e => AppServices.RunOnUi(() =>
-        {
-            StateText = e.State.ToText();
-            IsConnected = e.State == CloudConnectionState.Connected;
-        }));
+        _stateSub = AppServices.Events.Subscribe<CloudStateChangedEvent>(e => AppServices.RunOnUi(() => SetState(e.State)));
 
         _logSub = AppServices.Events.Subscribe<RemoteCommandLogEvent>(e => AppServices.RunOnUi(() =>
         {
@@ -111,6 +152,22 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
         }));
 
         _ = RefreshStatusAsync();
+    }
+
+    private void SetState(CloudConnectionState state)
+    {
+        State = state;
+        StateText = state.ToText();
+    }
+
+    private void RefreshCommandStates()
+    {
+        ConnectCommand.RaiseCanExecuteChanged();
+        DisconnectCommand.RaiseCanExecuteChanged();
+        SendStatusCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(CanConnect));
+        OnPropertyChanged(nameof(CanDisconnect));
+        OnPropertyChanged(nameof(CanSendStatus));
     }
 
     private async Task RefreshStatusAsync()
@@ -131,11 +188,10 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
             if (doc.RootElement.TryGetProperty("state", out var state))
             {
                 var text = state.GetString();
-                AppServices.RunOnUi(() =>
+                if (Enum.TryParse<CloudConnectionState>(text, ignoreCase: true, out var parsed))
                 {
-                    StateText = UiText.CloudStateToText(text);
-                    IsConnected = text == nameof(CloudConnectionState.Connected);
-                });
+                    AppServices.RunOnUi(() => SetState(parsed));
+                }
             }
         }
         catch
@@ -144,9 +200,10 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void Save()
+    /// <summary>保存配置，返回是否成功。</summary>
+    public bool Save()
     {
-        if (AppServices.Config == null) return;
+        if (AppServices.Config == null) return false;
 
         try
         {
@@ -159,7 +216,7 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
             if (!string.IsNullOrWhiteSpace(ApiKeyInput))
                 edited.Cloud.ApiKeyProtected = SecretProtector.Protect(ApiKeyInput.Trim());
 
-            edited.Cloud.Enabled = true;
+            edited.Cloud.Enabled = Enabled;
 
             edited.Cloud.AllowRemoteOptimize = AllowRemoteOptimize;
             edited.Cloud.AllowRemoteShutdown = AllowRemoteShutdown;
@@ -170,12 +227,14 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
             AppServices.Config.Replace(edited, "云端配置已保存");
             ApiKeyInput = string.Empty;
             RefreshMaskedKey();
-            StatusMessage = "云端配置已保存，正在按新配置连接";
+            StatusMessage = Enabled ? "云端配置已保存，正在按新配置连接" : "云端配置已保存（云端连接未启用）";
+            return true;
         }
         catch (Exception ex)
         {
             // DPAPI 加密或写配置失败时不能让程序崩掉，把原因显示在界面上
             StatusMessage = $"保存失败：{ex.Message}";
+            return false;
         }
     }
 
@@ -220,33 +279,68 @@ public sealed class CloudViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Modules == null) return;
 
-        var result = await AppServices.Modules
-            .DispatchAsync("cloud", "connect", null, CancellationToken.None)
-            .ConfigureAwait(true);
+        // 先把地址/模式/密钥落盘再连接：否则"改了地址没保存就点连接"，连的还是旧地址
+        Enabled = true;
+        if (!Save()) return;
 
-        StatusMessage = result.Message;
+        IsBusy = true;
+        try
+        {
+            var result = await AppServices.Modules
+                .DispatchAsync("cloud", "connect", null, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            StatusMessage = result.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task DisconnectAsync()
     {
         if (AppServices.Modules == null) return;
 
-        var result = await AppServices.Modules
-            .DispatchAsync("cloud", "disconnect", null, CancellationToken.None)
-            .ConfigureAwait(true);
+        // 断开的同时关掉"启用"：否则下次启动还会自动连回来
+        Enabled = false;
+        var saved = Save();
+        var saveError = saved ? null : StatusMessage;
 
-        StatusMessage = result.Message;
+        IsBusy = true;
+        try
+        {
+            var result = await AppServices.Modules
+                .DispatchAsync("cloud", "disconnect", null, CancellationToken.None)
+                .ConfigureAwait(true);
+
+            StatusMessage = saveError == null
+                ? result.Message
+                : $"{result.Message}（但保存设置失败：{saveError}）";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task SendStatusAsync()
     {
         if (AppServices.Modules == null) return;
 
-        var result = await AppServices.Modules
-            .DispatchAsync("cloud", "send-status-now", null, CancellationToken.None)
-            .ConfigureAwait(true);
+        IsBusy = true;
+        try
+        {
+            var result = await AppServices.Modules
+                .DispatchAsync("cloud", "send-status-now", null, CancellationToken.None)
+                .ConfigureAwait(true);
 
-        StatusMessage = result.Message;
+            StatusMessage = result.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     public void Dispose()

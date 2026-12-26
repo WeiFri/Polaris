@@ -22,6 +22,9 @@ public sealed class SystemControlModule : ModuleBase
     private readonly object _lock = new();
     private EventHandler<ConfigChangedEventArgs>? _configHandler;
 
+    /// <summary>上一次已装载的定时任务指纹（用于跳过与定时任务无关的配置变更）。</summary>
+    private string? _appliedFingerprint;
+
     public override string Id => "system-control";
     public override string Name => "系统控制";
     public override string Description => "关机、重启、休眠、睡眠、注销、锁屏与定时任务";
@@ -47,7 +50,13 @@ public sealed class SystemControlModule : ModuleBase
         // 仅在模块运行期间才重建定时任务，避免停止后又被配置变更"复活"
         _configHandler = (_, e) =>
         {
-            if (State == ModuleState.Running) ReloadTasks(e.Config);
+            if (State != ModuleState.Running) return;
+
+            // 只有定时任务这一段真的变了才重建：任何配置改动（换主题、改清理阈值……）都会走到这里，
+            // 每次都取消并重建全部计时任务没有意义，还会多刷一行日志
+            if (Fingerprint(e.Config) == _appliedFingerprint) return;
+
+            ReloadTasks(e.Config);
         };
         Context.ConfigManager.ConfigChanged += _configHandler;
         return Task.CompletedTask;
@@ -124,16 +133,26 @@ public sealed class SystemControlModule : ModuleBase
             return CommandResult.Fail($"不支持的动作：{command}");
 
         var settings = Context.Config.SystemControl;
-        var timeout = timeoutOverride ?? GetInt(args, "timeout", settings.DefaultCountdownSeconds);
+        var requestedTimeout = Math.Max(0, timeoutOverride ?? GetInt(args, "timeout", settings.DefaultCountdownSeconds));
         var force = GetBool(args, "force", settings.ForceCloseApps);
         var message = GetString(args, "message") ?? settings.ShutdownMessage;
 
-        var ok = NativePower.Execute(action, Math.Max(0, timeout), force, message, out var error);
+        // 倒计时只对关机/重启有效：Windows 的 InitiateSystemShutdown 只支持这两种动作，
+        // 注销/睡眠/休眠/锁屏在 NativePower 里是立即执行的。
+        // 以前不管什么动作都按"timeout 秒后执行，可用 abort 取消"回复，与实际行为不符。
+        var supportsCountdown = action is PowerAction.Shutdown or PowerAction.Restart;
+        var timeout = supportsCountdown ? requestedTimeout : 0;
+
+        var ok = NativePower.Execute(action, timeout, force, message, out var error);
         if (!ok) return CommandResult.Fail(error);
 
         Context.Log.Info(Id, $"已执行 {action}（倒计时 {timeout}s，强制关闭：{force}）");
-        return CommandResult.Ok(timeout > 0
-            ? $"系统将在 {timeout} 秒后{Describe(action)}，可用 abort 命令取消"
+
+        if (supportsCountdown && timeout > 0)
+            return CommandResult.Ok($"系统将在 {timeout} 秒后{Describe(action)}，可用 abort 命令取消");
+
+        return CommandResult.Ok(requestedTimeout > 0
+            ? $"已执行{Describe(action)}（该动作不支持倒计时，已立即执行）"
             : $"已执行{Describe(action)}");
     }
 
@@ -208,12 +227,16 @@ public sealed class SystemControlModule : ModuleBase
         if (string.IsNullOrWhiteSpace(id)) return CommandResult.Fail("缺少任务 Id");
 
         var edited = Context.ConfigManager.CloneCurrent();
-        var removed = edited.ScheduledTasks.RemoveAll(t => t.Id == id);
-        if (removed == 0) return CommandResult.Fail($"未找到任务：{id}");
+        var target = edited.ScheduledTasks.FirstOrDefault(t => t.Id == id);
+        if (target == null) return CommandResult.Fail("未找到该定时任务（可能已被删除）");
 
+        edited.ScheduledTasks.RemoveAll(t => t.Id == id);
         Context.ConfigManager.Replace(edited, "已删除定时任务");
-        return CommandResult.Ok($"已删除任务 {id}");
+        return CommandResult.Ok($"已删除定时任务：{target.Name}");
     }
+
+    private static string Fingerprint(AppConfig config)
+        => JsonSerializer.Serialize(config.ScheduledTasks, ConfigManager.Options);
 
     private IReadOnlyList<object> GetTaskSnapshot()
     {
@@ -302,6 +325,8 @@ public sealed class SystemControlModule : ModuleBase
     /// <summary>按当前配置重建全部定时任务（配置变更时调用）。</summary>
     private void ReloadTasks(AppConfig config)
     {
+        _appliedFingerprint = Fingerprint(config);
+
         CancelAllTasks();
         var count = 0;
 

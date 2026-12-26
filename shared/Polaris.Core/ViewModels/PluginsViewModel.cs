@@ -219,7 +219,19 @@ public sealed class PluginsViewModel : ObservableObject
 
         var edited = config.CloneCurrent();
         edited.General.EnablePlugins = value;
-        config.Replace(edited, value ? "已开启插件加载" : "已关闭插件加载");
+
+        try
+        {
+            config.Replace(edited, value ? "已开启插件加载" : "已关闭插件加载");
+        }
+        catch (Exception ex)
+        {
+            // 开关是在绑定里直接写配置的：抛异常会让界面报错，改为回弹开关并提示原因
+            _enablePlugins = !value;
+            OnPropertyChanged(nameof(EnablePlugins));
+            StatusMessage = $"保存失败：{ex.Message}";
+            return;
+        }
 
         RestartPending = true;
         StatusMessage = value

@@ -46,6 +46,23 @@
                     </StackPanel>
                 </Border>
 
+                <!-- 开源与许可 -->
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel controls:Spacing.Value="8">
+                        <TextBlock Text="开源与许可" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="Polaris 以 Mozilla Public License 2.0（MPL-2.0，弱著佐权）开源：可以自由使用、修改和再分发；修改过的本项目源文件需要继续以 MPL-2.0 公开，其余部分可以按你的方式组合。软件按「现状」提供，不附带任何担保。"
+                                   Style="{StaticResource MutedTextStyle}" />
+                        <StackPanel Orientation="Horizontal" controls:Spacing.Value="12">
+                            <Button Content="项目主页：github.com/WeiFri/Polaris"
+                                    Tag="https://github.com/WeiFri/Polaris"
+                                    Click="OpenUrl_Click" />
+                            <Button Content="许可证全文：MPL-2.0"
+                                    Tag="https://github.com/WeiFri/Polaris/blob/main/LICENSE"
+                                    Click="OpenUrl_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- 运行环境 -->
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel controls:Spacing.Value="12">

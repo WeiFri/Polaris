@@ -59,7 +59,11 @@
 
                         <TextBlock Text="还没有检测结果。点上面的「本地检测」开始。"
                                    Style="{StaticResource MutedTextStyle}"
-                                   Visibility="{Binding HasFindings, Converter={StaticResource BoolToVisibilityInverse}}" />
+                                   Visibility="{Binding HasReport, Converter={StaticResource BoolToVisibilityInverse}}" />
+
+                        <TextBlock Text="本次检测没有发现问题。"
+                                   Style="{StaticResource MutedTextStyle}"
+                                   Visibility="{Binding ShowNoFindingsText, Converter={StaticResource BoolToVisibility}}" />
 
                         <ListBox ItemsSource="{Binding Findings}"
                                  AutomationProperties.AutomationId="AiFindingsList"

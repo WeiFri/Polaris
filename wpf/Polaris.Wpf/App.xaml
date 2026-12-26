@@ -12,6 +12,7 @@
             <conv:BoolToVisibilityConverter x:Key="BoolToVisibilityInverse" Invert="True" />
             <conv:LogLevelToBrushConverter x:Key="LogLevelToBrush" />
             <conv:SeverityToBrushConverter x:Key="SeverityToBrush" />
+            <conv:CloudStateToBrushConverter x:Key="CloudStateToBrush" />
             <conv:DateTimeOffsetToDateTimeConverter x:Key="DateTimeOffsetToDateTime" />
             <conv:TimeSpanTextConverter x:Key="TimeSpanText" />
 

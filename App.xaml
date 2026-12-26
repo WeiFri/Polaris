@@ -17,6 +17,7 @@
             <conv:BoolToVisibilityConverter x:Key="BoolToVisibilityInverse" Invert="True" />
             <conv:LogLevelToBrushConverter x:Key="LogLevelToBrush" />
             <conv:SeverityToBrushConverter x:Key="SeverityToBrush" />
+            <conv:CloudStateToBrushConverter x:Key="CloudStateToBrush" />
 
             <!-- 通用卡片样式：统一圆角、描边与主题色，页面内不再重复写属性 -->
             <Style x:Key="CardBorderStyle" TargetType="Border">

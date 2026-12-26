@@ -202,7 +202,7 @@
                                 <ComboBoxItem Content="警告" />
                                 <ComboBoxItem Content="错误" />
                             </ComboBox>
-                            <Button Content="清空" Command="{Binding ClearLogsCommand}" VerticalAlignment="Center" />
+                            <Button Content="清空日志" Command="{Binding ClearLogsCommand}" VerticalAlignment="Center" />
                         </StackPanel>
 
                         <TextBlock Text="暂无日志记录"

@@ -9,6 +9,12 @@ namespace SmartPCManager.Wpf.Views;
 /// <summary>仪表盘首页。</summary>
 public sealed partial class DashboardPage : UserControl
 {
+    /// <summary>
+    /// 启动异常提示只在第一次进入仪表盘时弹出一次。
+    /// 导航会重建页面，不加标记的话用户关掉提示后每次切回来都会再弹一遍。
+    /// </summary>
+    private static bool _startupErrorShown;
+
     private readonly DashboardViewModel _viewModel = new();
     private readonly EventHandler<ResourceSnapshot> _snapshotHandler;
 
@@ -29,11 +35,11 @@ public sealed partial class DashboardPage : UserControl
 
         Loaded += (_, _) =>
         {
-            if (AppServices.StartupError != null)
-            {
-                ErrorText.Text = AppServices.StartupError.Message;
-                ErrorBar.Visibility = Visibility.Visible;
-            }
+            if (_startupErrorShown || AppServices.StartupError == null) return;
+
+            _startupErrorShown = true;
+            ErrorText.Text = AppServices.StartupError.Message;
+            ErrorBar.Visibility = Visibility.Visible;
         };
 
         // 页面离开时释放订阅，避免重复订阅导致内存泄漏

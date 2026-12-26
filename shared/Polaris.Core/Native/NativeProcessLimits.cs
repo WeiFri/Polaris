@@ -54,6 +54,18 @@ public static class NativeProcessLimits
     }
 
     /// <summary>
+    /// 本机主处理器组可用的亲和性掩码（逻辑核数超过 64 时只覆盖 group 0）。
+    /// </summary>
+    public static long SystemAffinityMask
+    {
+        get
+        {
+            var cores = Math.Clamp(Environment.ProcessorCount, 1, 64);
+            return cores >= 64 ? -1L : (1L << cores) - 1;
+        }
+    }
+
+    /// <summary>
     /// 设置 CPU 亲和性掩码（仅作用于主处理器组，最多 64 核）。
     /// 超多核机器上只影响 group 0，这是 Win32 单掩码接口的固有限制。
     /// </summary>
@@ -62,6 +74,16 @@ public static class NativeProcessLimits
         if (mask <= 0)
         {
             error = "亲和性掩码必须大于 0";
+            return false;
+        }
+
+        // 掩码里若有本机不存在的核，系统会直接拒绝（参数错误）。
+        // 旧配置或云端下发的规则可能出现这种情况：先裁剪到本机可用范围，
+        // 一位都不剩才报错——否则规则会一直显示"失败"，用户却看不出原因。
+        var usable = mask & SystemAffinityMask;
+        if (usable <= 0)
+        {
+            error = $"亲和性掩码 0x{mask:X} 超出了本机处理器数量（{Environment.ProcessorCount} 核）";
             return false;
         }
 
@@ -74,7 +96,7 @@ public static class NativeProcessLimits
 
         try
         {
-            if (NativeMethods.SetProcessAffinityMask(handle, new IntPtr(mask)))
+            if (NativeMethods.SetProcessAffinityMask(handle, new IntPtr(usable)))
             {
                 error = null;
                 return true;
